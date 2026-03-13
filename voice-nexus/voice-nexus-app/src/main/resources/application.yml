@@ -1,0 +1,151 @@
+server:
+  port: 8080
+  servlet:
+    context-path: /api
+
+spring:
+  application:
+    name: voice-nexus
+  profiles:
+    active: dev
+
+  # 数据源配置
+  datasource:
+    url: jdbc:mysql://localhost:3306/voice_nexus?useUnicode=true&characterEncoding=utf-8&serverTimezone=Asia/Shanghai&useSSL=false
+    username: root
+    password: ${MYSQL_PASSWORD:root}
+    driver-class-name: com.mysql.cj.jdbc.Driver
+    hikari:
+      minimum-idle: 5
+      maximum-pool-size: 20
+      idle-timeout: 30000
+      connection-timeout: 30000
+      max-lifetime: 1800000
+
+  # Jackson 配置
+  jackson:
+    date-format: yyyy-MM-dd HH:mm:ss
+    time-zone: Asia/Shanghai
+    serialization:
+      write-dates-as-timestamps: false
+
+# MyBatis Plus 配置
+mybatis-plus:
+  mapper-locations: classpath*:/mapper/**/*.xml
+  type-aliases-package: com.voicenexus.*.entity
+  global-config:
+    db-config:
+      id-type: auto
+      logic-delete-field: deleted
+      logic-delete-value: 1
+      logic-not-delete-value: 0
+  configuration:
+    map-underscore-to-camel-case: true
+    cache-enabled: false
+    log-impl: org.apache.ibatis.logging.slf4j.Slf4jImpl
+
+# Redis 配置 (Redisson)
+spring.data.redis:
+  host: localhost
+  port: 6379
+  password: ${REDIS_PASSWORD:}
+  database: 0
+
+redisson:
+  single-server-config:
+    address: redis://${spring.data.redis.host}:${spring.data.redis.port}
+    password: ${spring.data.redis.password:}
+    database: ${spring.data.redis.database}
+    connection-minimum-idle-size: 10
+    connection-pool-size: 64
+    idle-connection-timeout: 10000
+    connect-timeout: 10000
+    timeout: 3000
+    retry-attempts: 3
+    retry-interval: 1500
+
+# RocketMQ 配置
+rocketmq:
+  name-server: localhost:9876
+  producer:
+    group: voice-nexus-producer
+    send-message-timeout: 3000
+    retry-times-when-send-failed: 2
+    retry-times-when-send-async-failed: 2
+
+# ==================== VoiceNexus 配置 ====================
+
+voice:
+  # WebSocket 配置
+  websocket:
+    port: 9090
+    path: /ws/voice
+    boss-threads: 1
+    worker-threads: 0  # 0 表示使用 CPU 核心数 * 2
+    max-frame-size: 65536
+    read-idle-seconds: 60
+    write-idle-seconds: 0
+    all-idle-seconds: 0
+
+  # 线程池配置
+  thread-pool:
+    ai:
+      core-size: 16
+      max-size: 64
+      queue-capacity: 1000
+      keep-alive-seconds: 60
+
+# AI 服务配置
+ai:
+  # HTTP 客户端配置
+  http:
+    connect-timeout-seconds: 10
+    read-timeout-seconds: 60
+    write-timeout-seconds: 30
+    max-idle-connections: 50
+    keep-alive-minutes: 5
+
+  # LLM 配置
+  llm:
+    qwen:
+      api-key: ${QWEN_API_KEY:}
+      base-url: https://dashscope.aliyuncs.com/api/v1
+      model: qwen-max
+      timeout-seconds: 30
+    router:
+      simple-model: qwen-turbo
+      complex-model: qwen-max
+      token-threshold: 100
+
+  # RAG 配置
+  rag:
+    milvus:
+      host: localhost
+      port: 19530
+      default-collection: voice_knowledge
+    embedding:
+      dimension: 1536
+
+# Actuator 监控配置
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info,metrics,prometheus
+  endpoint:
+    health:
+      show-details: always
+  metrics:
+    tags:
+      application: ${spring.application.name}
+
+# 日志配置
+logging:
+  level:
+    root: INFO
+    com.voicenexus: DEBUG
+    org.springframework.web: INFO
+    io.netty: INFO
+    org.apache.rocketmq: WARN
+  pattern:
+    console: "%d{yyyy-MM-dd HH:mm:ss.SSS} [%thread] %-5level %logger{36} - %msg%n"
