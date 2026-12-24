@@ -8,6 +8,10 @@ from pathlib import Path
 
 DEFAULT_CONFIG = {
     "version": 1,
+    "tools": {
+        "ffmpeg": "",
+        "ffprobe": "",
+    },
     "analysis": {
         "window_sec": 3.0,
         "sample_fps": 2.0,
@@ -44,8 +48,8 @@ DEFAULT_CONFIG = {
         ],
     },
     "render": {
-        "size": [1080, 1920],
-        "fps_num": 30,
+        "size": [1920, 1080],
+        "fps_num": 60,
         "fps_den": 1,
         "vcodec": "auto",
         "crf": 20,

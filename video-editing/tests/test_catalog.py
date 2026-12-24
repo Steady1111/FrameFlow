@@ -7,7 +7,7 @@ from contextlib import closing
 from pathlib import Path
 from unittest.mock import patch
 
-from ridecut.catalog import ingest, probe
+from ridecut.catalog import ingest, probe, relocate_root, schema_info
 
 
 class CatalogTest(unittest.TestCase):
@@ -21,18 +21,26 @@ class CatalogTest(unittest.TestCase):
         subprocess.run(['ffmpeg', '-loglevel', 'error', '-f', 'lavfi', '-i',
                         'testsrc2=size=64x64:rate=10:duration=3.5', '-vf',
                         r'select=if(lt(n\,10)\,not(mod(n\,2))\,1)',
-                        '-vsync', 'vfr', '-c:v', 'mpeg4', str(self.clip)], check=True)
+                        '-fps_mode', 'vfr', '-c:v', 'mpeg4', str(self.clip)], check=True)
 
     def windows(self, work):
         with closing(sqlite3.connect(work / 'catalog.sqlite')) as db:
-            return db.execute('SELECT * FROM windows ORDER BY path,start_us').fetchall()
+            return db.execute('SELECT relpath,start_us,end_us FROM windows '
+                              'ORDER BY relpath,start_us').fetchall()
 
     def test_variable_rate_tail_and_move(self):
         ingest(self.root, self.work)
         self.assertEqual(self.windows(self.work), [('原片.MP4', 0, 3000000),
                                                   ('原片.MP4', 3000000, 3500000)])
         moved = self.root.rename(self.root.with_name('移动硬盘'))
+        with closing(sqlite3.connect(self.work / 'catalog.sqlite')) as db:
+            self.assertEqual(schema_info(db)['version'], 2)
+            rid, aid = db.execute('SELECT root_id FROM roots').fetchone()[0], \
+                       db.execute('SELECT asset_id FROM assets').fetchone()[0]
+            relocate_root(db, rid, moved)
         self.assertEqual(ingest(moved, self.work, True)['reused'], 1)
+        with closing(sqlite3.connect(self.work / 'catalog.sqlite')) as db:
+            self.assertEqual(db.execute('SELECT asset_id FROM assets').fetchone()[0], aid)
 
     def test_bad_file_and_retry(self):
         bad = self.root / 'bad.mov'

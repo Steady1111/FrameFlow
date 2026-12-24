@@ -18,7 +18,9 @@ from pathlib import Path
 import numpy as np
 from PIL import Image, ImageDraw, ImageFont
 
-from .catalog import asset_id, file_fingerprint, get_progress
+from .catalog import (asset_id, file_fingerprint, get_analysis_rows, get_failed_media,
+                      get_media, get_progress, get_roots_map, open_catalog,
+                      primary_root, save_analysis_status, save_batch, window_id)
 from .common import DependencyError, format_tc
 from .config import config_hash, load_config, pick_font
 from .contracts import validate_selects_map, write_json_atomic
@@ -164,7 +166,7 @@ def detect_duplicates(rows: list[dict], scoring: dict) -> list[dict]:
                 and not ({"black", "overexposed", "blurry", "no_frame"} & set(flags)) else "review"
     by_asset: dict[str, list[dict]] = {}
     for row in rows:
-        by_asset.setdefault(row["relpath"], []).append(row)
+        by_asset.setdefault(row["asset_id"], []).append(row)
     for asset, items in by_asset.items():
         items.sort(key=lambda r: r["start_us"])
         group: list[dict] = []
@@ -188,7 +190,7 @@ def _finalize_group(group: list[dict], group_no: int, asset: str, min_windows: i
     if len(group) < max(2, min_windows):
         return
     representative = max(group, key=lambda r: (r["score"] or 0.0, r["_features"]["sharpness"]))
-    gid = f"g{asset_id(asset)[-6:]}-{group_no:04d}"
+    gid = f"g{asset[-6:]}-{group_no:04d}"
     for row in group:
         row["group_id"] = gid
         flags = json.loads(row["flags_json"])
@@ -212,28 +214,29 @@ def merge_candidates(rows: list[dict]) -> list[dict]:
     by_asset: dict[str, list[dict]] = {}
     for row in rows:
         if row["status"] == "selected":
-            by_asset.setdefault(row["relpath"], []).append(row)
+            by_asset.setdefault(row["asset_id"], []).append(row)
     merged: list[dict] = []
-    for asset, items in by_asset.items():
+    for aid, items in by_asset.items():
         items.sort(key=lambda r: r["start_us"])
         cur: dict | None = None
         for row in items:
             if cur and row["start_us"] == cur["end_us"]:
                 cur["end_us"] = row["end_us"]
                 cur["score"] = round(max(cur["score"], row["score"] or 0.0), 4)
-                cur["window_ids"].append(f"{asset}:{row['start_us']}")
+                cur["window_ids"].append(row["window_id"])
                 cur["reason"] = cur["reason"] + "；" + row["reason"]
             else:
                 if cur:
                     merged.append(cur)
                 cur = {
-                    "asset_id": asset_id(asset),
-                    "relpath": asset,
+                    "asset_id": aid,
+                    "root_id": row["root_id"],
+                    "relpath": row["relpath"],
                     "start_us": row["start_us"],
                     "end_us": row["end_us"],
                     "score": row["score"] or 0.0,
                     "reason": row["reason"],
-                    "window_ids": [f"{asset}:{row['start_us']}"],
+                    "window_ids": [row["window_id"]],
                 }
         if cur:
             merged.append(cur)
@@ -242,8 +245,12 @@ def merge_candidates(rows: list[dict]) -> list[dict]:
 
 def row_from_window(relpath: str, start_us: int, end_us: int, version: str,
                     features: dict, score: float, status: str, reason: str,
-                    flags: list[str], group_id: str | None = None) -> dict:
+                    flags: list[str], group_id: str | None = None,
+                    aid: str = "", root_id: str = "") -> dict:
     return {
+        "window_id": window_id(aid, start_us, version),
+        "asset_id": aid,
+        "root_id": root_id,
         "relpath": relpath,
         "start_us": start_us,
         "end_us": end_us,
@@ -264,6 +271,7 @@ def strip_private(row: dict) -> dict:
 
 def stream_analyze_asset(path: Path, relpath: str, duration_us: int,
                          start_us: int, config: dict, version: str,
+                         aid: str = "", root_id: str = "",
                          log: logging.Logger = LOG):
     """逐素材一次 FFmpeg 调用，按窗口流式产出特征；不落全量帧、不驻留全量内存。"""
     a = config["analysis"]
@@ -323,14 +331,12 @@ def stream_analyze_asset(path: Path, relpath: str, duration_us: int,
         features = extract_features(chunk, chunk_times, config)
         score, status, reason, flags = score_window(features, config["scoring"])
         yield row_from_window(relpath, w_start, w_end, version, features,
-                              score, status, reason, flags), w_end
+                              score, status, reason, flags, aid=aid, root_id=root_id), w_end
 
 
 def analyze_work(work: Path, config: dict, version: str, force: bool = False) -> dict:
     """分析全部有效素材，按批写库并支持断点恢复与缓存复用。"""
-    import sqlite3
     from contextlib import closing
-    from .catalog import get_analysis_rows, get_media, get_failed_media, init_analysis, save_batch
 
     require_ffmpeg()
     db_path = work / "catalog.sqlite"
@@ -339,29 +345,29 @@ def analyze_work(work: Path, config: dict, version: str, force: bool = False) ->
     started = time.perf_counter()
     stats = {"assets": 0, "reused": 0, "failed": 0, "windows": 0,
              "total_duration_us": 0, "cached_duration_us": 0, "cache_bytes": 0}
-    with closing(sqlite3.connect(db_path)) as db:
-        init_analysis(db)
+    with closing(open_catalog(work)) as db:
+        roots = get_roots_map(db)
         media = get_media(db)
         failed_media = get_failed_media(db)
         if not media:
             raise ValueError("catalog.sqlite 中没有可用素材，请先执行 ingest")
-        root = Path(db.execute("SELECT root FROM project LIMIT 1").fetchone()[0])
         cfg_hash = config_hash(config)
         batch_size = max(1, int(config["analysis"]["batch_windows"]))
         context = max(1, int(config["analysis"]["context_windows"]))
         window_us = int(round(config["analysis"]["window_sec"] * 1_000_000))
         for item in media:
             relpath, duration = item["relpath"], item["duration_us"]
-            path = root / relpath
+            aid, rid = item["asset_id"], item["root_id"]
+            path = roots.get(rid, primary_root(db)) / relpath
             stats["assets"] += 1
             stats["total_duration_us"] += duration
             if not path.is_file():
                 stats["failed"] += 1
                 LOG.error("原片缺失：%s", relpath)
-                save_batch(db, relpath, cfg_hash, [], 0, "", "原片缺失")
+                save_batch(db, aid, cfg_hash, [], 0, "", "原片缺失")
                 continue
             fingerprint = file_fingerprint(path)
-            prior = get_progress(db, relpath, cfg_hash)
+            prior = get_progress(db, aid, cfg_hash)
             if not force and prior and prior["fingerprint"] == fingerprint \
                     and prior["completed_until_us"] >= duration:
                 stats["reused"] += 1
@@ -375,22 +381,24 @@ def analyze_work(work: Path, config: dict, version: str, force: bool = False) ->
             batch: list[dict] = []
             tail = resume_us
             try:
-                for row, end_us in stream_analyze_asset(path, relpath, duration, resume_us, config, version):
+                for row, end_us in stream_analyze_asset(
+                        path, relpath, duration, resume_us, config, version,
+                        aid=aid, root_id=rid):
                     if row["start_us"] < resume_us:
                         continue
                     batch.append(strip_private(row))
                     tail = max(tail, end_us)
                     if len(batch) >= batch_size:
-                        save_batch(db, relpath, cfg_hash, batch, tail, fingerprint)
+                        save_batch(db, aid, cfg_hash, batch, tail, fingerprint)
                         stats["windows"] += len(batch)
                         batch.clear()
-                save_batch(db, relpath, cfg_hash, batch, duration, fingerprint)
+                save_batch(db, aid, cfg_hash, batch, duration, fingerprint)
                 stats["windows"] += len(batch)
                 LOG.info("分析完成：%s (%s)", relpath, format_tc(duration))
             except (ValueError, OSError, subprocess.CalledProcessError) as exc:
                 stats["failed"] += 1
                 LOG.error("素材失败，继续处理其余：%s -> %s", relpath, exc)
-                save_batch(db, relpath, cfg_hash, batch, tail, fingerprint, str(exc)[:500])
+                save_batch(db, aid, cfg_hash, batch, tail, fingerprint, str(exc)[:500])
         stats["ingest_failed"] = len(failed_media)
         rows = get_analysis_rows(db, version)
     stats["elapsed_s"] = round(time.perf_counter() - started, 2)
@@ -445,6 +453,9 @@ def render_selects(root: Path, candidates: list[dict], work: Path, config: dict)
     font_size = int(prof["font_size"])
     review_dir = work / "review" / "r001"
     review_dir.mkdir(parents=True, exist_ok=True)
+    from contextlib import closing
+    with closing(open_catalog(work)) as db:
+        roots_map = get_roots_map(db)
     segments: list[dict] = []
     if not candidates:
         raise ValueError("没有可用候选镜头，保留旧版审片结果，请检查失败与复核清单")
@@ -453,12 +464,13 @@ def render_selects(root: Path, candidates: list[dict], work: Path, config: dict)
         names: list[str] = []
         for idx, cand in enumerate(candidates):
             relpath = cand["relpath"]
-            source = root / relpath
+            base = roots_map.get(cand.get("root_id"), root)
+            source = base / relpath
             if not source.is_file():
                 LOG.warning("候选原片缺失，跳过：%s", relpath)
                 continue
             in_us, out_us = cand["start_us"], cand["end_us"]
-            aid = asset_id(relpath)
+            aid = cand.get("asset_id") or asset_id(root, relpath)
             alias = Path(relpath).parent.as_posix()
             alias = "" if alias == "." else alias + "/"
             label = (f"{alias}{source.name}  [{format_tc(in_us)} - {format_tc(out_us)}]"
@@ -539,8 +551,8 @@ def write_review_csv(rows: list[dict], map_data: dict, path: Path) -> None:
         for row in rows:
             first, end = _map_position(row, segments, fps)
             writer.writerow({
-                "window_id": f"{asset_id(row['relpath'])}:{row['start_us']}",
-                "asset_id": asset_id(row["relpath"]),
+                "window_id": row.get("window_id") or f"{row.get('asset_id', '')}:{row['start_us']}",
+                "asset_id": row.get("asset_id") or asset_id(row.get("root_id") or "", row["relpath"]),
                 "relpath": row["relpath"],
                 "start_us": row["start_us"],
                 "end_us": row["end_us"],
@@ -555,9 +567,17 @@ def write_review_csv(rows: list[dict], map_data: dict, path: Path) -> None:
 
 
 def write_analysis_report(stats: dict, rows: list[dict], candidates: list[dict],
-                          work: Path, config: dict, version: str) -> dict:
+                          work: Path, config: dict, version: str,
+                          timings: dict | None = None) -> dict:
     total = max(1, stats["total_duration_us"])
     selected = sum(c["end_us"] - c["start_us"] for c in candidates)
+    timings = timings or {}
+    analysis_s = stats["elapsed_s"]
+    selection_s = timings.get("selection_s")
+    render_s = timings.get("render_s")
+    ingest_s = timings.get("ingest_s")
+    stages = [v for v in (ingest_s, analysis_s, selection_s, render_s) if v is not None]
+    total_s = round(sum(stages), 2) if stages else analysis_s
     report = {
         "schema": 1,
         "project_id": work.name,
@@ -573,7 +593,13 @@ def write_analysis_report(stats: dict, rows: list[dict], candidates: list[dict],
         "windows": len(rows),
         "status_counts": {s: sum(1 for r in rows if r["status"] == s)
                           for s in ("selected", "review", "rejected", "failed")},
-        "elapsed_s": stats["elapsed_s"],
+        # 分阶段统计：未发生的阶段为 null，避免把分析速度当作完整处理速度
+        "ingest_elapsed_s": ingest_s,
+        "analysis_elapsed_s": analysis_s,
+        "selection_elapsed_s": selection_s,
+        "render_elapsed_s": render_s,
+        "total_elapsed_s": total_s,
+        "elapsed_s": analysis_s,  # 兼容旧字段
         "cache_reuse_s": round(stats["cached_duration_us"] / 1_000_000, 3),
         "cache_bytes": stats["cache_bytes"],
     }
@@ -581,36 +607,33 @@ def write_analysis_report(stats: dict, rows: list[dict], candidates: list[dict],
     return report
 
 
-def run_selects(work: Path, config_path: Path | None = None, force: bool = False) -> dict:
+def run_selects(work: Path, config_path: Path | None = None, force: bool = False,
+                verbose: bool = False, timings: dict | None = None) -> dict:
     """完整 M1b 流程：分析 → 重复分组 → 候选合并 → 审片输出 → 复核表与报告。"""
-    import sqlite3
     from contextlib import closing
-    from .catalog import init_analysis, save_batch
 
     config = load_config(work, config_path)
     version = config["analysis"]["analysis_version"]
+    started = time.perf_counter()
     stats, rows = analyze_work(work, config, version, force=force)
     for row in rows:
         row["_features"] = json.loads(row["features_json"])
     detect_duplicates(rows, config["scoring"])
+    selection_s = round(time.perf_counter() - started - stats["elapsed_s"], 2)
     # 分组结果写回数据库，保证重跑与复核表一致
-    with closing(sqlite3.connect(work / "catalog.sqlite")) as db:
-        init_analysis(db)
-        changed = [strip_private(r) for r in rows]
-        with db:
-            db.executemany('''UPDATE window_analysis SET status=:status, flags_json=:flags_json,
-                score=:score, group_id=:group_id, reason=:reason
-                WHERE relpath=:relpath AND start_us=:start_us AND end_us=:end_us
-                  AND analysis_version=:analysis_version''', changed)
+    with closing(open_catalog(work)) as db:
+        save_analysis_status(db, [strip_private(r) for r in rows])
     candidates = merge_candidates(rows)
-    db_path = work / "catalog.sqlite"
-    with closing(sqlite3.connect(db_path)) as db:
-        root = Path(db.execute("SELECT root FROM project LIMIT 1").fetchone()[0])
+    with closing(open_catalog(work)) as db:
+        root = primary_root(db)
+    render_started = time.perf_counter()
     map_data = render_selects(root, candidates, work, config)
+    render_s = round(time.perf_counter() - render_started, 2)
     review_dir = work / "review" / "r001"
     write_review_csv(rows, map_data, review_dir / "review.csv")
-    report = write_analysis_report(stats, rows, candidates, work, config, version)
-    LOG.info("M1b 完成：%d 段候选，精选 %.2fs / 总计 %.2fs（%.1f%%），耗时 %.2fs",
+    merged_timings = dict(timings or {}, selection_s=selection_s, render_s=render_s)
+    report = write_analysis_report(stats, rows, candidates, work, config, version, merged_timings)
+    LOG.info("M1b 完成：%d 段候选，精选 %.2fs / 总计 %.2fs（%.1f%%），总耗时 %.2fs",
              len(candidates), report["selected_duration_s"], report["total_duration_s"],
-             report["compression_ratio"] * 100, report["elapsed_s"])
+             report["compression_ratio"] * 100, report["total_elapsed_s"])
     return {"map": map_data, "report": report, "candidates": candidates}

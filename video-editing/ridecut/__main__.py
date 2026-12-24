@@ -6,7 +6,9 @@ from pathlib import Path
 
 from .catalog import ingest
 from .common import (EXIT_DEPENDENCY, EXIT_INVALID, EXIT_PARTIAL,
-                     FrameFlowError)
+                     DependencyError, FrameFlowError)
+from .config import load_config
+from .ffenv import apply as apply_env, environment_report
 from .legacy import scan
 from .pipeline import run_selects
 from .plan import resolve_plan
@@ -69,8 +71,24 @@ def main():
     command.add_argument('--config', type=Path, help='可选配置文件，默认读取工作目录 config.json')
     command.add_argument('--force', action='store_true', help='忽略分析缓存，重新解码全部素材')
     command.add_argument('--verbose', action='store_true')
+    sub.add_parser('env', help='检查 FFmpeg / ffprobe 环境与编码能力')
     args = parser.parse_args()
     try:
+        work = getattr(args, 'work', None)
+        cfg = None
+        if work is not None:
+            try:
+                cfg = load_config(Path(work))
+            except ValueError:
+                cfg = None
+        report = apply_env(cfg, Path(work) if work else None)
+        if args.cmd == 'env':
+            print(json.dumps(report, ensure_ascii=False, indent=2))
+            if not report['ok']:
+                parser.exit(EXIT_DEPENDENCY, report['hint'] + '\n')
+            return
+        if not report['ok']:
+            raise DependencyError(report['hint'])
         if args.cmd == 'ingest':
             counts = ingest(args.source, args.work, args.resume)
             print(json.dumps(counts))

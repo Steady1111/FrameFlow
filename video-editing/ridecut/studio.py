@@ -134,6 +134,10 @@ class Project:
 
     def execute(self, cmd, data):
         from .__main__ import brief
+        from .ffenv import apply as apply_env, environment_report
+        if cmd == 'env':
+            return environment_report()
+        apply_env()
         if cmd == 'selects':
             return self.selects(data)
         if cmd == 'choose':
@@ -284,6 +288,12 @@ def server(port=8765):
 
 
 def main():
+    from .ffenv import apply as apply_env
+    report = apply_env()
+    if not report['ok']:
+        print('环境自检失败：' + report['hint'], flush=True)
+    else:
+        print('环境自检：' + (report['ffmpeg_version'] or ''), flush=True)
     with server() as http:
         url = 'http://' + http.host + http.prefix
         print('FrameFlow  ' + url, flush=True)
