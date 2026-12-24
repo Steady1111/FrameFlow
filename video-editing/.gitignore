@@ -1,0 +1,61 @@
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+.pytest_cache/
+
+# 密钥与本地环境
+.env*
+*.pem
+*.key
+*.p12
+id_rsa*
+*.token
+
+# 工作目录与缓存（工作目录应建在仓库外，此处为兜底）
+work/
+cache/
+review/
+drafts/
+previews/
+exports/
+runs/
+*.sqlite*
+*.db
+*.tmp
+*.part
+
+# 媒体与预览图，禁止进入公开仓库
+*.mp4
+*.mov
+*.mkv
+*.m4v
+*.avi
+*.mts
+*.m2ts
+*.webm
+*.wav
+*.mp3
+*.aac
+*.MP4
+*.MOV
+*.jpg
+*.jpeg
+*.png
+*.zip
+*.7z
+*.rar
+
+# 含客户路径、时间码或内部口径的产物
+*.log
+*.csv
+plan*.json
+*_map.json
+analysis_report.json
+config.json
+
+# 内部产品文档与素材
+internal/
+PRD*
+访谈*
+客户*
