@@ -10,7 +10,7 @@ from .common import (EXIT_DEPENDENCY, EXIT_INVALID, EXIT_PARTIAL,
 from .config import load_config
 from .ffenv import apply as apply_env, environment_report
 from .legacy import scan
-from .pipeline import run_all, run_rough, run_selects
+from .pipeline import run_all, run_export, run_rough, run_selects
 from .plan import resolve_plan
 from .render import render
 
@@ -84,6 +84,29 @@ def main():
     command.add_argument('--force', action='store_true')
     command.add_argument('--target-seconds', type=float)
     command.add_argument('--verbose', action='store_true')
+    command = sub.add_parser('edit', help='M3 版本化编辑草稿')
+    command.add_argument('work', type=Path)
+    command.add_argument('--revision', type=int, required=True)
+    command.add_argument('--at', type=float, help='当前预览秒，用于定位上下文')
+    command.add_argument('operation', choices=('trim', 'remove', 'move', 'replace',
+                                               'insert', 'lock', 'unlock'))
+    command.add_argument('--clip')
+    command.add_argument('--before', help='目标镜头 clip_id（插在其前）')
+    command.add_argument('--after', help='目标镜头 clip_id（插在其后）')
+    command.add_argument('--asset', help='替换或插入的素材 asset_id')
+    command.add_argument('--in', dest='in_sec', type=float, help='原片起点秒')
+    command.add_argument('--out', dest='out_sec', type=float, help='原片终点秒')
+    for name in ('undo', 'redo'):
+        command = sub.add_parser(name, help=f'{name} 草稿编辑')
+        command.add_argument('work', type=Path)
+        command.add_argument('--revision', type=int, required=True)
+    command = sub.add_parser('export', help='从原片正式导出成片')
+    command.add_argument('work', type=Path)
+    command.add_argument('--output', type=Path, required=True)
+    command.add_argument('--fps', type=int, choices=(30, 60))
+    command.add_argument('--size', help='宽x高，如 1920x1080')
+    command.add_argument('--audio', choices=('keep', 'mute'), default='keep')
+    command.add_argument('--vcodec', choices=('auto', 'libx264', 'h264_nvenc'))
     sub.add_parser('env', help='检查 FFmpeg / ffprobe 环境与编码能力')
     args = parser.parse_args()
     try:
@@ -127,6 +150,50 @@ def main():
                               'total_elapsed_s': result['total_elapsed_s']}, ensure_ascii=False))
             if result['selects']['report']['failed_assets'] or result['selects']['report']['ingest_failed_assets']:
                 parser.exit(EXIT_PARTIAL, '部分素材失败，详见 analysis_report.json\n')
+        elif args.cmd == 'edit':
+            from .draft import apply_edit
+            from .draft_store import load_draft, record_change, save_draft
+            from .common import InvalidInputError
+            current = load_draft(args.work)
+            if current is None:
+                raise InvalidInputError('未找到草稿，请先执行 rough')
+            op = args.operation
+            us = lambda v: None if v is None else round(v * 1_000_000)
+            params = {}
+            if op in ('trim', 'remove', 'lock', 'unlock'):
+                params['clip_id'] = args.clip
+            if op == 'trim':
+                params.update(in_us=us(args.in_sec), out_us=us(args.out_sec))
+            elif op == 'move':
+                params.update(clip_id=args.clip, before=args.before, after=args.after)
+            elif op == 'replace':
+                params.update(clip_id=args.clip, asset_id=args.asset,
+                              in_us=us(args.in_sec), out_us=us(args.out_sec))
+            elif op == 'insert':
+                params.update(asset_id=args.asset, in_us=us(args.in_sec),
+                              out_us=us(args.out_sec), after=args.after, before=args.before)
+            updated = apply_edit(current, op, expected_revision=args.revision, **params)
+            record_change(args.work, current, updated)
+            save_draft(args.work, updated)
+            print(json.dumps({'revision': updated['revision'], 'clips': len(updated['clips'])},
+                             ensure_ascii=False))
+        elif args.cmd in ('undo', 'redo'):
+            from .draft_store import undo as undo_draft, redo as redo_draft
+            updated = (undo_draft if args.cmd == 'undo' else redo_draft)(args.work, args.revision)
+            print(json.dumps({'revision': updated['revision'], 'clips': len(updated['clips'])},
+                             ensure_ascii=False))
+        elif args.cmd == 'export':
+            size = None
+            if args.size:
+                try:
+                    w, h = (int(x) for x in args.size.lower().split('x'))
+                except ValueError as exc:
+                    raise ValueError('--size 格式应为 宽x高，例如 1920x1080') from exc
+                size = [w, h]
+            result = run_export(args.work, args.output, fps=args.fps, size=size,
+                                audio_mode=args.audio, vcodec=args.vcodec,
+                                verbose=getattr(args, 'verbose', False))
+            print(json.dumps(result['report'], ensure_ascii=False))
         elif args.cmd in ('scan', 'reference'):
             scan(args.source.resolve(), args.work.resolve(), args.step)
         elif args.cmd == 'brief':

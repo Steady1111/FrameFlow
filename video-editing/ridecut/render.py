@@ -5,6 +5,7 @@
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 import os
@@ -87,7 +88,8 @@ def _frame_count(path: Path) -> int:
 def render_timeline(shots: list, profile: dict, output: Path, *,
                     audio_mode: str = "keep", vcodec: str = "auto",
                     crf: int = 20, preset: str = "veryfast",
-                    gpu_fallback: bool = True, music: Path | None = None) -> dict:
+                    gpu_fallback: bool = True, music: Path | None = None,
+                    cache_dir: Path | None = None) -> dict:
     """按输出规格渲染镜头列表，返回按实际编码帧数生成的播放位置映射。"""
     prof = validate_profile(profile)
     w, h = prof["size"]
@@ -115,26 +117,47 @@ def render_timeline(shots: list, profile: dict, output: Path, *,
             names: list[str] = []
             segments: list[dict] = []
             first_frame = 0
+            reused_parts = 0
             for i, shot in enumerate(shots):
                 start, duration, source = _shot_range(shot)
-                part = folder / f"{i:04d}.mp4"
-                vf = f"{fit(w, h)},fps={fps}"
-                need_silence = keep_audio and not has_audio(Path(source))
-                # 所有 -i 输入必须先声明，再统一列出 -map 与输出选项
-                cmd = ["-ss", f"{start:.6f}", "-i", source, "-t", f"{duration:.6f}"]
-                if need_silence:
-                    cmd += ["-f", "lavfi", "-i", "anullsrc=channel_layout=stereo:sample_rate=48000"]
-                if keep_audio:
-                    cmd += ["-map", "0:v:0", "-map", "1:a:0" if need_silence else "0:a:0?"]
-                    cmd += ["-af", "apad", "-ar", "48000", "-ac", "2",
-                            "-c:a", "aac", "-b:a", "128k", "-shortest"]
+                src_path = Path(source)
+                if not src_path.is_file():
+                    raise RenderError(f'原片缺失或离线：{source}')
+                cached = None
+                if cache_dir is not None:
+                    from .catalog import file_fingerprint
+                    key = hashlib.sha256(repr((
+                        source, start, duration, w, h, fps, requested, crf,
+                        keep_audio, str(music or ''), file_fingerprint(src_path)
+                    )).encode('utf-8')).hexdigest()[:24]
+                    cached = Path(cache_dir) / (key + '.mp4')
+                part = cached if (cached and cached.is_file() and _frame_count(cached) > 0) \
+                    else folder / f"{i:04d}.mp4"
+                if not part.exists():
+                    vf = f"{fit(w, h)},fps={fps}"
+                    need_silence = keep_audio and not has_audio(src_path)
+                    # 所有 -i 输入必须先声明，再统一列出 -map 与输出选项
+                    cmd = ["-ss", f"{start:.6f}", "-i", source, "-t", f"{duration:.6f}"]
+                    if need_silence:
+                        cmd += ["-f", "lavfi", "-i", "anullsrc=channel_layout=stereo:sample_rate=48000"]
+                    if keep_audio:
+                        cmd += ["-map", "0:v:0", "-map", "1:a:0" if need_silence else "0:a:0?"]
+                        cmd += ["-af", "apad", "-ar", "48000", "-ac", "2",
+                                "-c:a", "aac", "-b:a", "128k", "-shortest"]
+                    else:
+                        cmd += ["-map", "0:v:0", "-an"]
+                    quality = ["-cq", str(crf)] if requested != "libx264" else ["-crf", str(crf)]
+                    cmd += ["-vf", vf, "-pix_fmt", "yuv420p", "-c:v", requested,
+                            *quality, "-preset", cpu_preset,
+                            "-r", fps, "-movflags", "+faststart", str(part)]
+                    _encode_cli(cmd, requested, gpu_fallback)
+                    if cached is not None:
+                        cached.parent.mkdir(parents=True, exist_ok=True)
+                        tmp_c = cached.with_name(cached.name + '.tmp')
+                        shutil.copyfile(part, tmp_c)
+                        os.replace(tmp_c, cached)
                 else:
-                    cmd += ["-map", "0:v:0", "-an"]
-                quality = ["-cq", str(crf)] if requested != "libx264" else ["-crf", str(crf)]
-                cmd += ["-vf", vf, "-pix_fmt", "yuv420p", "-c:v", requested,
-                        *quality, "-preset", cpu_preset,
-                        "-r", fps, "-movflags", "+faststart", str(part)]
-                _encode_cli(cmd, requested, gpu_fallback)
+                    reused_parts += 1
                 frames = _frame_count(part)
                 segments.append({
                     "clip_id": getattr(shot, "clip_id", f"c{i + 1:04d}"),
@@ -170,6 +193,7 @@ def render_timeline(shots: list, profile: dict, output: Path, *,
         "fps_den": prof["fps_den"],
         "size": prof["size"],
         "segments": segments,
+        "reused_parts": reused_parts,
     }
     map_path = output.with_name(output.stem + "_map.json")
     map_path.write_text(json.dumps(mapping, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")

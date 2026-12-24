@@ -9,6 +9,7 @@ from pathlib import Path
 from . import catalog, draft_store, planner, select
 from .common import InvalidInputError, setup_logging
 from .config import load_config
+from .contracts import write_json_atomic
 from .draft import clips_to_shots
 from .ffenv import apply as apply_env, require_dependencies
 from .recommenders import recommend
@@ -106,6 +107,57 @@ def run_rough(work: Path, config_path: Path | None = None,
     LOG.info('粗剪完成：%d 段 / %.2fs，耗时 %.2fs',
              report['clips'], report['duration_s'], elapsed)
     return {'draft': draft, 'preview': preview_map, 'report': report}
+
+
+def run_export(work: Path, output: Path, *, config_path: Path | None = None,
+               fps: int | None = None, size: list[int] | None = None,
+               audio_mode: str = 'keep', vcodec: str | None = None,
+               verbose: bool = False) -> dict:
+    """正式导出：从原片渲染，复用未变化镜头片段缓存，禁止覆盖已有成片。"""
+    setup_logging(work, verbose)
+    config = load_config(work, config_path)
+    draft = draft_store.load_draft(work)
+    if draft is None:
+        raise InvalidInputError('未找到草稿，请先执行 rough 或建立剪辑序列')
+    out = Path(output).resolve()
+    if out.suffix.lower() != '.mp4':
+        raise InvalidInputError('输出文件必须是 .mp4')
+    if out.exists() or out.with_name(out.stem + '_map.json').exists():
+        raise InvalidInputError(f'成片已存在，禁止覆盖：{out}')
+    with closing(catalog.open_catalog(work)) as db:
+        assets = {m['asset_id']: m for m in catalog.get_media(db)}
+        roots_map = catalog.get_roots_map(db)
+    shots = clips_to_shots(draft, assets, roots_map)
+    profile = dict(draft['profile'])
+    if fps is not None:
+        profile['fps_num'], profile['fps_den'] = int(fps), 1
+    if size is not None:
+        profile['size'] = list(size)
+    started = time.perf_counter()
+    mapping = render_timeline(
+        shots, profile, out, audio_mode=audio_mode,
+        vcodec=vcodec or config['render'].get('vcodec', 'auto'),
+        crf=int(config['render'].get('crf', 20)),
+        preset=config['render'].get('preset', 'veryfast'),
+        gpu_fallback=bool(config['render'].get('gpu_fallback', True)),
+        cache_dir=Path(work) / 'cache' / 'parts')
+    elapsed = round(time.perf_counter() - started, 2)
+    report = {
+        'schema': 1,
+        'project_id': work.name,
+        'revision': draft['revision'],
+        'output': str(out),
+        'map': str(out.with_name(out.stem + '_map.json')),
+        'profile': profile,
+        'shots': len(shots),
+        'reused_parts': mapping.get('reused_parts', 0),
+        'elapsed_s': elapsed,
+        'sources': [str(s.source) for s in shots],
+    }
+    write_json_atomic(Path(work) / 'exports' / 'export_report.json', report)
+    LOG.info('正式导出完成：%s（%d 段，复用 %d 段，耗时 %.2fs）',
+             out, len(shots), report['reused_parts'], elapsed)
+    return {'report': report, 'map': mapping}
 
 
 def run_all(source: Path, work: Path, config_path: Path | None = None,
