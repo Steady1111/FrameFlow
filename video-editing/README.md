@@ -21,7 +21,7 @@ cd E:\MyCodingFiles\FrameFlow\video-editing
 py -3 -m venv .venv
 .\.venv\Scripts\python.exe -m pip install -r requirements.txt
 .\.venv\Scripts\python.exe -m unittest -v
-.\.venv\Scripts\python.exe -m ridecut ingest "E:\Trip\raw" "E:\FrameFlowWork\trip01" --resume
+.\.venv\Scripts\python.exe -m ridecut ingest "E:\Trip\raw" "..\FrameFlowFiles\FrameFlowWork\trip01" --resume
 ```
 
 将示例素材目录换成实际路径。每趟行程使用独立工作目录，放在原片目录外。首次索引后可重复运行。按相对路径、大小和修改时间复用成功记录，换盘后保留目录结构即可。若内容变化但三项都相同，去掉 --resume 强制重建。
@@ -34,10 +34,12 @@ catalog.sqlite 中 media 保存文件信息、可用的设备型号及错误，p
 
 ```powershell
 cd E:\MyCodingFiles\FrameFlow\video-editing
-.\.venv\Scripts\python.exe -m ridecut ingest "E:\FrameFlowTest\raw" "E:\FrameFlowWork\test01" --resume
-.\.venv\Scripts\python.exe -m ridecut selects "E:\FrameFlowWork\test01"
+.\.venv\Scripts\python.exe -m ridecut ingest "..\FrameFlowFiles\FrameFlowTest\raw" "..\FrameFlowFiles\FrameFlowWork\test01" --resume
+.\.venv\Scripts\python.exe -m ridecut selects "..\FrameFlowFiles\FrameFlowWork\test01"
 .\.venv\Scripts\python.exe -m unittest -v
 ```
+
+以上示例路径相对 `video-editing` 目录。素材、工作目录、缓存和临时产物统一放在仓库根 `FrameFlowFiles/`，该目录已由根 `.gitignore` 忽略，不会进入版本库。
 
 `selects` 复用 `catalog.sqlite`，默认每 3 秒一窗、每秒 2 个采样点、320×180 低清流式分析，
 不把全部帧读入内存或落盘。输出在活动工作目录：

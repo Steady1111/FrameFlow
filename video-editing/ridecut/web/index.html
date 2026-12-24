@@ -27,7 +27,7 @@
 <footer><span><em>●</em>　本地工作台</span><span id="status" role="status">就绪</span></footer>
 <dialog id="importer"><h2>导入本地素材</h2><p>原片留在本机。每次扫描会生成独立的候选目录。</p>
 <label>素材路径<input id="source" placeholder="选择视频文件或素材文件夹"></label><div class="bar"><button data-file="source">选择视频</button><button data-dir="source">选择文件夹</button></div>
-<label>工作目录<input id="work" placeholder="例如 E:\FrameFlowWork\trip01"></label><button data-dir="work">选择工作目录</button>
+<label>工作目录<input id="work" placeholder="例如 ..\FrameFlowFiles\FrameFlowWork\trip01"></label><button data-dir="work">选择工作目录</button>
 <label>候选间隔（秒）<input type="number" id="step" min=".5" max="60" step=".5" value="3"></label>
 <details><summary>素材索引与恢复</summary><p>文件夹可先登记到 SQLite。扫描会独立生成候选图。</p>
 <label><input type="checkbox" id="resume" checked> 复用已登记素材</label><button id="ingest">登记素材文件夹</button><p id="stats"></p></details>
