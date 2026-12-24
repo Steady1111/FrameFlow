@@ -10,7 +10,7 @@ from .common import (EXIT_DEPENDENCY, EXIT_INVALID, EXIT_PARTIAL,
 from .config import load_config
 from .ffenv import apply as apply_env, environment_report
 from .legacy import scan
-from .pipeline import run_selects
+from .pipeline import run_all, run_rough, run_selects
 from .plan import resolve_plan
 from .render import render
 
@@ -71,6 +71,19 @@ def main():
     command.add_argument('--config', type=Path, help='可选配置文件，默认读取工作目录 config.json')
     command.add_argument('--force', action='store_true', help='忽略分析缓存，重新解码全部素材')
     command.add_argument('--verbose', action='store_true')
+    command = sub.add_parser('rough', help='M2 三段式自动粗剪与预览')
+    command.add_argument('work', type=Path)
+    command.add_argument('--target-seconds', type=float)
+    command.add_argument('--template', type=Path)
+    command.add_argument('--no-preview', action='store_true')
+    command.add_argument('--verbose', action='store_true')
+    command = sub.add_parser('run', help='串联环境检查、索引、分析、精选与自动粗剪')
+    command.add_argument('source', type=Path)
+    command.add_argument('work', type=Path)
+    command.add_argument('--resume', action='store_true')
+    command.add_argument('--force', action='store_true')
+    command.add_argument('--target-seconds', type=float)
+    command.add_argument('--verbose', action='store_true')
     sub.add_parser('env', help='检查 FFmpeg / ffprobe 环境与编码能力')
     args = parser.parse_args()
     try:
@@ -100,6 +113,20 @@ def main():
             print(json.dumps(result['report'], ensure_ascii=False))
             if result['report']['failed_assets'] or result['report']['ingest_failed_assets']:
                 parser.exit(EXIT_PARTIAL, '部分素材分析失败，详见 analysis_report.json\n')
+        elif args.cmd == 'rough':
+            result = run_rough(args.work, config_path=args.config if hasattr(args, 'config') else None,
+                               target_seconds=args.target_seconds, template_path=args.template,
+                               preview=not args.no_preview, verbose=args.verbose)
+            print(json.dumps(result['report'], ensure_ascii=False))
+        elif args.cmd == 'run':
+            result = run_all(args.source, args.work, resume=args.resume,
+                             force=args.force, verbose=args.verbose,
+                             target_seconds=args.target_seconds)
+            print(json.dumps({'rough': result['rough']['report'],
+                              'analysis': result['selects']['report'],
+                              'total_elapsed_s': result['total_elapsed_s']}, ensure_ascii=False))
+            if result['selects']['report']['failed_assets'] or result['selects']['report']['ingest_failed_assets']:
+                parser.exit(EXIT_PARTIAL, '部分素材失败，详见 analysis_report.json\n')
         elif args.cmd in ('scan', 'reference'):
             scan(args.source.resolve(), args.work.resolve(), args.step)
         elif args.cmd == 'brief':

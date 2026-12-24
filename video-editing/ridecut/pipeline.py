@@ -1,12 +1,18 @@
-"""业务编排：调度分析、推荐、编排与渲染；算法与调度分离。"""
+"""业务编排：调度环境检查、索引、分析、推荐、编排与渲染；算法与调度分离。"""
 from __future__ import annotations
 
 import logging
+import time
+from contextlib import closing
 from pathlib import Path
 
-from . import catalog, select
-from .common import PartialFailureError, setup_logging
+from . import catalog, draft_store, planner, select
+from .common import InvalidInputError, setup_logging
 from .config import load_config
+from .draft import clips_to_shots
+from .ffenv import apply as apply_env, require_dependencies
+from .recommenders import recommend
+from .render import render_timeline
 
 LOG = logging.getLogger("ridecut")
 
@@ -23,13 +29,15 @@ def run_ingest(source: Path, work: Path, resume: bool = False, verbose: bool = F
 
 
 def run_selects(work: Path, config_path: Path | None = None,
-                force: bool = False, verbose: bool = False) -> dict:
+                force: bool = False, verbose: bool = False,
+                timings: dict | None = None) -> dict:
     """M1b 阶段：复用 catalog.sqlite，输出审片串片、映射、复核表与报告。"""
     setup_logging(work, verbose)
     if not (work / "catalog.sqlite").is_file():
         raise ValueError("请先执行 ingest 生成 catalog.sqlite")
     config = load_config(work, config_path)
-    result = select.run_selects(work, config_path=config_path, force=force)
+    result = select.run_selects(work, config_path=config_path, force=force,
+                                verbose=verbose, timings=timings)
     report = result["report"]
     if report["failed_assets"] or report["ingest_failed_assets"]:
         LOG.warning("部分素材失败：分析失败 %d，索引失败 %d，详见 analysis_report.json",
@@ -37,12 +45,93 @@ def run_selects(work: Path, config_path: Path | None = None,
     return result
 
 
+def run_rough(work: Path, config_path: Path | None = None,
+              target_seconds: float | None = None,
+              template_path: Path | None = None,
+              engine=None, preview: bool = True, verbose: bool = False) -> dict:
+    """M2 阶段：三段式自动编排，保存版本化草稿并生成粗剪预览。"""
+    setup_logging(work, verbose)
+    env = apply_env(load_config(work, config_path), work)
+    if not env['ok']:
+        raise InvalidInputError(env['hint'])
+    config = load_config(work, config_path)
+    template = planner.load_template(template_path)
+    started = time.perf_counter()
+    with closing(catalog.open_catalog(work)) as db:
+        version = config["analysis"]["analysis_version"]
+        rows = catalog.get_analysis_rows(db, version)
+        assets = {m["asset_id"]: m for m in catalog.get_media(db)}
+        roots_map = catalog.get_roots_map(db)
+        project_id = work.name
+    if not rows:
+        raise InvalidInputError('没有已分析窗口，请先执行 selects')
+    suggestions = recommend(rows, config, engine)
+    draft = planner.plan_rough(suggestions, assets, template, config,
+                               target_seconds=target_seconds, project_id=project_id)
+    if not draft['clips']:
+        raise InvalidInputError('无有效候选镜头，已保留已有草稿')
+    existing = draft_store.load_draft(work)
+    if existing is None:
+        draft_store.save_draft(work, draft)
+        draft_store.record_change(work, None, draft)
+    else:
+        # 不覆盖用户已有草稿，保存为独立候选稿
+        candidate = Path(work) / 'drafts' / f'candidate-{int(time.time())}.json'
+        from .contracts import write_json_atomic
+        write_json_atomic(candidate, draft)
+        LOG.info('已有草稿，自动编排结果另存为 %s', candidate.name)
+    preview_map = None
+    if preview:
+        shots = clips_to_shots(draft, assets, roots_map)
+        out = Path(work) / 'previews' / 'rough.mp4'
+        preview_prof = {'size': [1280, 720], 'fps_num': 30, 'fps_den': 1}
+        if out.is_file():
+            out = Path(work) / 'previews' / f'rough-r{draft["revision"]:03d}.mp4'
+        preview_map = render_timeline(shots, preview_prof, out,
+                                      vcodec=config['render'].get('vcodec', 'auto'),
+                                      gpu_fallback=config['render'].get('gpu_fallback', True))
+    elapsed = round(time.perf_counter() - started, 2)
+    report = {
+        'schema': 1,
+        'project_id': project_id,
+        'clips': len(draft['clips']),
+        'duration_s': round(sum(c['out_us'] - c['in_us'] for c in draft['clips']) / 1_000_000, 3),
+        'sections': draft['sections'],
+        'revision': draft['revision'],
+        'elapsed_s': elapsed,
+        'preview': str(preview_map and preview_map.get('output') or ''),
+    }
+    from .contracts import write_json_atomic
+    write_json_atomic(Path(work) / 'rough_report.json', report)
+    LOG.info('粗剪完成：%d 段 / %.2fs，耗时 %.2fs',
+             report['clips'], report['duration_s'], elapsed)
+    return {'draft': draft, 'preview': preview_map, 'report': report}
+
+
 def run_all(source: Path, work: Path, config_path: Path | None = None,
-            resume: bool = True, force: bool = False, verbose: bool = False) -> dict:
-    """串联 ingest 与 selects，复用已完成的分析结果。"""
+            resume: bool = True, force: bool = False, verbose: bool = False,
+            target_seconds: float | None = None) -> dict:
+    """串联环境检查 → 索引 → 分析 → 精选 → 自动编排 → 粗剪 → 报告。"""
+    env = require_dependencies(load_config(work, config_path), work)
+    started = time.perf_counter()
+    ingest_t = time.perf_counter()
     counts = run_ingest(source, work, resume=resume, verbose=verbose)
-    if counts["failed"]:
-        LOG.warning("索引阶段有 %d 条素材探测失败，将继续分析可用素材", counts["failed"])
-    result = run_selects(work, config_path=config_path, force=force, verbose=verbose)
-    result["ingest"] = counts
+    ingest_s = round(time.perf_counter() - ingest_t, 2)
+    if counts['failed']:
+        LOG.warning("索引阶段有 %d 条素材探测失败，将继续分析可用素材", counts['failed'])
+    selects = run_selects(work, config_path=config_path, force=force,
+                          verbose=verbose, timings={'ingest_s': ingest_s})
+    rough = run_rough(work, config_path=config_path,
+                      target_seconds=target_seconds, verbose=verbose)
+    result = {'env': env, 'ingest': counts, 'selects': selects, 'rough': rough}
+    result['total_elapsed_s'] = round(time.perf_counter() - started, 2)
+    from .contracts import write_json_atomic
+    write_json_atomic(Path(work) / 'run_report.json', {
+        'schema': 1,
+        'ffmpeg_version': env.get('ffmpeg_version'),
+        'ingest': counts,
+        'analysis_report': selects['report'],
+        'rough_report': rough['report'],
+        'total_elapsed_s': result['total_elapsed_s'],
+    })
     return result

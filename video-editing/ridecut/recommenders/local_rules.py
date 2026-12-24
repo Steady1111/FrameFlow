@@ -1,12 +1,14 @@
 """离线本地规则推荐器：只消费可观察信号，不调用网络或模型。"""
 from __future__ import annotations
 
-from ..catalog import asset_id
 from . import Suggestion
+from .base import BaseRecommender
 
 
-class LocalRuleRecommender:
-    """把 window_analysis 行统一转换为候选建议；允许按配置注入外部建议替换。"""
+class LocalRuleRecommender(BaseRecommender):
+    """把统一分析窗口转换为候选建议；只消费可观察信号，不调用网络或模型。"""
+
+    name = "local_rules"
 
     def recommend(self, windows: list[dict], config: dict) -> list[Suggestion]:
         scoring = config.get("scoring", {})
@@ -18,15 +20,16 @@ class LocalRuleRecommender:
             score = float(row.get("score") or 0.0)
             if score < threshold:
                 continue
-            relpath = row["relpath"]
+            aid = row.get('asset_id') or ''
             out.append(Suggestion(
-                window_id=f"{asset_id(relpath)}:{row['start_us']}",
-                asset_id=asset_id(relpath),
-                relpath=relpath,
-                start_us=int(row["start_us"]),
-                end_us=int(row["end_us"]),
+                window_id=row.get('window_id') or f"{aid}:{row['start_us']}",
+                asset_id=aid,
+                relpath=row['relpath'],
+                start_us=int(row['start_us']),
+                end_us=int(row['end_us']),
                 score=score,
                 reason=row.get("reason") or "本地规则推荐",
+                root_id=row.get('root_id', ''),
             ))
         # 稳定排序：按来源相对路径与起点，不依赖不可靠的跨设备拍摄时间
         return sorted(out, key=lambda s: (s.relpath, s.start_us))

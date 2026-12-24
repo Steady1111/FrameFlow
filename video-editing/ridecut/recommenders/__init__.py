@@ -14,6 +14,7 @@ class Suggestion:
     end_us: int
     score: float
     reason: str
+    root_id: str = ""
 
 
 class Recommender(Protocol):
@@ -21,8 +22,12 @@ class Recommender(Protocol):
 
 
 def recommend(windows: list[dict], config: dict, engine: Recommender | None = None) -> list[Suggestion]:
-    from .local_rules import LocalRuleRecommender
-    return (engine or LocalRuleRecommender()).recommend(windows, config)
+    from .base import RuleBasedRecommender
+    return (engine or RuleBasedRecommender()).recommend(windows, config)
 
 
-__all__ = ["Suggestion", "Recommender", "recommend"]
+from .base import BaseRecommender, RuleBasedRecommender
+from .assisted import AssistedRecommender
+
+__all__ = ["Suggestion", "Recommender", "recommend",
+           "BaseRecommender", "RuleBasedRecommender", "AssistedRecommender"]

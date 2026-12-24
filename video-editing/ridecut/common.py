@@ -44,6 +44,9 @@ class RenderError(FrameFlowError):
 def setup_logging(work: Path | None = None, verbose: bool = False) -> logging.Logger:
     logger = logging.getLogger("ridecut")
     logger.setLevel(logging.DEBUG if verbose else logging.INFO)
+    for handler in list(logger.handlers):
+        handler.flush()
+        handler.close()
     logger.handlers.clear()
     fmt = logging.Formatter("%(asctime)s %(levelname)s %(message)s", datefmt="%H:%M:%S")
     stream = logging.StreamHandler(sys.stderr)
@@ -57,6 +60,15 @@ def setup_logging(work: Path | None = None, verbose: bool = False) -> logging.Lo
         logger.addHandler(file_handler)
     logger.propagate = False
     return logger
+
+
+def close_logging() -> None:
+    """释放日志文件句柄，便于 Windows 下清理临时工作目录。"""
+    logger = logging.getLogger("ridecut")
+    for handler in list(logger.handlers):
+        handler.flush()
+        handler.close()
+    logger.handlers.clear()
 
 
 def format_tc(us: int) -> str:

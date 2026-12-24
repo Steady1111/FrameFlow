@@ -1,1 +1,35 @@
-{"name":"俱乐部热血骑行（待样片校准）","target_seconds":30,"size":[1080,1920],"story":["吸引注意的开场","集合与出发","骑行与风景","高潮","收尾"],"preferences":["避免重复镜头","优先清晰稳定画面","不将危险驾驶作为推荐卖点"]}
+{
+  "schema": 2,
+  "name": "摩旅俱乐部三段式（离线规则版）",
+  "target_seconds": 600,
+  "profile": {"size": [1920, 1080], "fps_num": 60, "fps_den": 1},
+  "sections": [
+    {
+      "name": "开场",
+      "target_ratio": 0.08,
+      "prefer": ["辨识度", "集合", "出发", "车队", "有特点的风景"],
+      "note": "语义偏好仅在有可靠标签或模型结果时使用；离线规则按画面特征与时间分布降级"
+    },
+    {
+      "name": "主段",
+      "target_ratio": 0.84,
+      "prefer": ["骑行", "过弯", "风景", "人物互动", "保留动作前后上下文"],
+      "note": "按可信行程顺序组织，控制重复道路时长，平衡不同机位"
+    },
+    {
+      "name": "收尾",
+      "target_ratio": 0.08,
+      "prefer": ["到达", "停车", "合影", "夕阳", "自然结束"],
+      "note": "缺少对应素材时按可信时间顺序结束"
+    }
+  ],
+  "preferences": {
+    "avoid_repeat": true,
+    "control_similar": true,
+    "preserve_context": true,
+    "balance_roots": true,
+    "allow_shorter": true,
+    "fill_by_repeat": false,
+    "semantic_model": false
+  }
+}
