@@ -1,0 +1,48 @@
+<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>FrameFlow · 剪辑工作台</title><link rel="stylesheet" href="studio.css">
+<header><b class="brand"><i></i>FrameFlow</b><span class="divider"></span><span id="project">新建剪辑</span><small class="grow" id="save"></small>
+<button data-dialog="assistant">✦　AI 辅助</button><button id="check">校验剪辑单</button><button class="lime" id="export">导出成片　↗</button></header>
+<main>
+<section class="library"><div class="bar"><button id="raw" class="active">素材</button><button id="ref">参考片</button><span class="grow"></span><button data-dialog="importer" class="add">＋ 导入</button></div>
+<input type="search" id="search" placeholder="搜索文件名或 #编号"><div class="bar meta"><span id="total">0 个候选</span><button id="boards">查看拼图</button></div>
+<select id="filter" hidden><option value="">全部镜头</option><option value="selected">已选</option><option value="review">待复核</option><option value="rejected">已排除</option></select><button id="reel" hidden>播放审片串片</button><div id="cards"></div><div class="bar" id="pages" hidden><button id="prev">←</button><small id="page"></small><button id="next">→</button></div></section>
+<section class="viewer"><div class="bar"><strong id="screen">预览监视器</strong><small id="format">16:9 · 1080P</small></div>
+<div class="stage"><div id="empty"><h1>从一段旅程开始</h1><p>导入本地视频，浏览镜头，拼出你的故事。</p><button class="lime" data-dialog="importer">＋　导入素材</button></div>
+<video id="video" controls playsinline hidden></video></div>
+<div class="bar tools"><span class="grow" id="caption">选择左侧镜头即可预览</span><button id="play">▶　预览整片</button></div></section>
+<section class="inspector"><div class="bar"><strong>镜头调整</strong><small id="number"></small></div>
+<div id="none">在下方剪辑序列中选择一个镜头，即可调整入点和出点。</div>
+<div id="trim" hidden><div id="clipName"></div><small id="range"></small>
+<label>入点（秒）<input id="start" type="number" min="0" step="0.01"></label>
+<input type="range" id="inSlider" min="0" step="0.01" aria-label="入点">
+<label>出点（秒）<input id="end" type="number" min="0" step="0.01"></label>
+<input type="range" id="outSlider" min="0" step="0.01" aria-label="出点">
+<div class="bar"><button id="reset">恢复整段</button><button class="lime" id="apply">应用并预览</button></div>
+<div class="bar"><button id="left">← 前移</button><button id="right">后移 →</button><button id="remove">移除</button></div></div>
+<hr><label>画幅与分辨率<select id="size"><option>1920×1080</option><option>1080×1920</option><option>1280×720</option><option>720×1280</option></select></label>
+<div class="bar"><select id="fps" aria-label="帧率"><option value="30">30 FPS</option><option value="60">60 FPS</option></select><select id="audio" aria-label="声音"><option value="keep">保留原声</option><option value="mute">静音</option></select></div><button class="full" data-dialog="planBox">剪辑单 · 导入 / 保存</button></section>
+</main>
+<section class="timeline"><div class="bar"><strong>剪辑序列</strong><small id="summary" class="grow"></small><button id="undo">↶ 撤销</button><button id="redo">↷ 重做</button><button id="clear">清空</button></div>
+<div id="track"></div></section>
+<footer><span><em>●</em>　本地工作台</span><span id="status" role="status">就绪</span></footer>
+<dialog id="importer"><h2>导入本地素材</h2><p>原片留在本机。每次扫描会生成独立的候选目录。</p>
+<label>素材路径<input id="source" placeholder="选择视频文件或素材文件夹"></label><div class="bar"><button data-file="source">选择视频</button><button data-dir="source">选择文件夹</button></div>
+<label>工作目录<input id="work" placeholder="例如 E:\FrameFlowWork\trip01"></label><button data-dir="work">选择工作目录</button>
+<label>候选间隔（秒）<input type="number" id="step" min=".5" max="60" step=".5" value="3"></label>
+<details><summary>素材索引与恢复</summary><p>文件夹可先登记到 SQLite。扫描会独立生成候选图。</p>
+<label><input type="checkbox" id="resume" checked> 复用已登记素材</label><button id="ingest">登记素材文件夹</button><p id="stats"></p></details>
+<details><summary>自动拉片选项</summary><p>选择素材文件夹自动登记并分析。已有索引可留空素材路径。重新分析会更新工作目录内的审片结果。</p><input id="config" placeholder="可选配置文件，默认读取工作目录 config.json"><button data-file="config">选择配置</button><label><input type="checkbox" id="force"> 忽略分析缓存</label><label><input type="checkbox" id="verbose"> 详细日志</label></details><details id="restore"><summary>打开已有候选目录</summary><input id="folder" placeholder="包含 index.json 的目录"><div class="bar"><button data-dir="folder">浏览</button><button id="openRef">打开参考片</button><button id="open">打开素材</button></div></details>
+<div class="bar bottom"><button id="reference">扫描为参考片</button><button id="scan">手动扫描</button><button class="lime" id="selects">自动拉片 →</button></div></dialog>
+<dialog id="assistant"><h2>AI 辅助选片</h2><p>在本地生成提示词。自行将提示词及经授权的候选拼图交给模型，再导入返回的剪辑单。</p>
+<label>剪辑要求<textarea id="request" placeholder="保留出发和山路骑行，最后以日落收尾"></textarea></label>
+<label>自定义模板（可选）<input id="template" placeholder="默认使用俱乐部模板"></label><button data-file="template">选择 JSON 模板</button>
+<textarea id="prompt" readonly placeholder="生成的提示词会显示在这里"></textarea><div class="bar"><button id="copy">复制提示词</button><button class="lime" id="brief">生成提示词</button></div></dialog>
+<dialog id="planBox"><h2>剪辑单</h2><p>编号对应当前素材目录。校验通过后才会替换序列。</p><input type="file" accept=".json" id="jsonFile"><textarea id="json" spellcheck="false"></textarea>
+<div class="bar"><button id="download">保存当前剪辑单</button><button class="lime" id="load">校验并导入</button></div></dialog>
+<dialog id="outputBox"><h2>导出成片</h2><p id="spec"></p><select id="codec" aria-label="编码器"><option value="libx264">CPU · H.264</option><option value="h264_nvenc">NVIDIA · 失败回退 CPU</option></select><label>输出文件<input id="output" placeholder="完整路径，以 .mp4 结尾"></label><button data-out="output">另存为…</button>
+<label>本地音频（可选）<input id="music" placeholder="留空使用工作台声音设置"></label><button data-file="music">选择已获授权的音频</button><p>外部音频会替换原声，循环至片尾。</p>
+<button class="lime full" id="render">开始导出</button></dialog>
+<dialog id="gallery"><h2>候选拼图</h2><div id="images"></div></dialog>
+<dialog id="busy"><div class="spinner"></div><h2 id="task"></h2><p id="clock"></p></dialog>
+<div id="toast" role="alert" popover="manual"></div>
+<script src="ui.js"></script></html>

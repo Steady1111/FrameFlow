@@ -1,0 +1,265 @@
+'use strict';
+const $ = id => document.getElementById(id);
+let source, reference, isRef=false, page=0, clips=[], pos=-1, past=[], future=[], dragging;
+let toastTimer;
+function notify(message){
+  $('status').textContent=message;
+  $('toast').textContent=message;
+  $('toast').showPopover();
+  clearTimeout(toastTimer);
+  toastTimer=setTimeout(()=>$('toast').hidePopover(),4500);
+}
+function action(id, fn){
+  $(id).onclick=async()=>{try{await fn()}catch(e){notify(e.message)}};
+}
+async function api(cmd, data, title){
+  const begin=Date.now();
+  $('task').textContent=title;
+  $('clock').textContent='请稍候…';
+  $('toast').hidePopover();
+  $('busy').showModal();
+  const timer=setInterval(()=>$('clock').textContent='已用 '+Math.floor((Date.now()-begin)/1000)+' 秒 · 请保持窗口打开',1000);
+  try{
+    const res=await fetch(cmd,{method:'POST',headers:{'Content-Type':'application/json','X-Studio':'1'},body:JSON.stringify(data)});
+    if(!res.ok)throw Error('请检查本地服务是否运行');
+    const r=await res.json();
+    if(r.error)throw Error(r.error);
+    return r;
+  }finally{clearInterval(timer);$('busy').close()}
+}
+$('busy').oncancel=e=>e.preventDefault();
+for(const dialog of document.querySelectorAll('dialog:not(#busy)')){
+  const close=document.createElement('button');
+  close.className='close';close.textContent='×';close.title='关闭';
+  close.onclick=()=>dialog.close();dialog.prepend(close);
+}
+for(const b of document.querySelectorAll('[data-dialog]'))b.onclick=()=>{
+  if(b.dataset.dialog==='planBox')$('json').value=JSON.stringify(plan(),null,2);
+  $(b.dataset.dialog).showModal();
+};
+for(const b of document.querySelectorAll('[data-dir],[data-file],[data-out]'))b.onclick=async()=>{
+  try{
+    const kind=Object.keys(b.dataset)[0];
+    const r=await api('choose',{kind},'请在系统窗口中选择');
+    if(r.path)$(b.dataset[kind]).value=r.path;
+  }catch(e){notify(e.message)}
+};
+function fields(...keys){return Object.fromEntries(keys.map(k=>[k,$(k).value.trim()]))}
+const time=n=>[Math.floor(n/60),Math.floor(n%60)].map(x=>String(x).padStart(2,'0')).join(':');
+const total=()=>clips.reduce((s,c)=>s+c.duration,0);
+const plan=()=>({size:$('size').value.split('×').map(Number),clips});
+function payload(p=plan()){return {folder:source?.folder,plan:p,...fields('audio','fps','codec')}}
+function requireClips(){if(!clips.length)throw Error('请先用 ＋ 将候选镜头加入序列')}
+function save(){
+  if(!source)return;
+  try{
+    localStorage.setItem('draft:'+source.folder,JSON.stringify({...plan(),...fields('fps','audio')}));
+    $('save').textContent='草稿已存于本机';
+  }catch{$('save').textContent='请手动保存剪辑单'}
+}
+function show(url,caption){
+  const v=$('video');v.pause();v.hidden=!url;$('empty').hidden=!!url;
+  if(url){v.src=url;v.play().catch(()=>{})}
+  else{v.removeAttribute('src');v.load()}
+  $('caption').textContent=caption;
+}
+$('video').onerror=()=>{if($('video').hasAttribute('src'))notify('无法播放预览，请使用支持 H.264 的浏览器')};
+function viewTab(ref){
+  isRef=ref;page=0;$('filter').value='';$('search').value='';
+  $('raw').classList.toggle('active',!ref);$('ref').classList.toggle('active',ref);cards();
+}
+action('raw',()=>viewTab(false));action('ref',()=>viewTab(true));
+action('ingest',async()=>{
+  const r=await api('ingest',{...fields('source','work'),resume:$('resume').checked},'正在登记素材');
+  $('stats').textContent='新增 '+r.indexed+' · 复用 '+r.reused+' · 失败 '+r.failed;
+});
+async function importMedia(cmd,ref){
+  const r=await api(cmd,{...fields('source','work','folder','step','config'),ref,force:$('force').checked,resume:$('resume').checked,verbose:$('verbose').checked},cmd==='open'?'正在打开':cmd==='selects'?'自动拉片 · 分析并合成审片串片':'正在生成候选拼图');
+  if(ref)reference=r;
+  else{
+    $('music').value='';$('output').value='';
+    source=r;source.map=new Map(r.items.map(item=>[item.id,item]));
+    $('folder').value=r.folder;localStorage.setItem('lastFolder',r.folder);
+    $('project').textContent=r.items[0].name+'  /  '+r.folder.split(/[\\/]/).pop();$('project').title=r.folder;
+    $('prompt').value='';past=[];future=[];clips=[];pos=-1;
+    const saved=localStorage.getItem('draft:'+r.folder);
+    if(saved){
+      const draft=JSON.parse(saved);
+      if(draft.clips.every(c=>source.map.has(c.id))){
+        $('fps').value=draft.fps||'30';$('audio').value=draft.audio||'keep';clips=draft.clips;$('size').value=draft.size.join('×');pos=clips.length-1;
+      }
+    }
+    draw();
+  }
+  $('importer').close();viewTab(ref);
+  if(r.report){
+    const stats=r.report;
+    clips=r.items.filter(i=>i.status==='selected').map(i=>({id:i.id,offset:0,duration:i.length}));
+    pos=clips.length-1;draw();save();
+    const summary='精选 '+stats.selected_duration_s+' / '+stats.total_duration_s+' 秒 · 待复核 '+stats.status_counts.review+' · 失败 '+(stats.failed_assets+stats.ingest_failed_assets);
+    show(r.reel,'审片串片 · '+summary);
+    $('reel').title=r.review;
+    notify(summary+' · 审片文件 '+r.review);return;
+  }
+  notify('已载入 '+r.items.length+' 个候选镜头');
+  await previewItem(r.items[0],ref);
+}
+action('selects',()=>importMedia('selects',false));
+action('reel',()=>show(source.reel,'审片串片 · '+source.review));
+$('filter').onchange=()=>{page=0;cards()};
+action('scan',()=>importMedia('scan',false));action('reference',()=>importMedia('reference',true));
+action('open',()=>importMedia('open',false));action('openRef',()=>importMedia('open',true));
+function thumb(item,label){
+  const b=document.createElement('button');b.className='thumb';b.title=item.name+' · '+item.start.toFixed(2)+'s';
+  if(item.board){
+    b.style.backgroundImage='url('+item.board+')';
+    b.style.backgroundSize='331.25% 622.222%';
+    b.style.backgroundPosition='56.76% '+(item.row*224/1128*100)+'%';
+  }
+  if(item.thumb){
+    const img=new Image();img.loading='lazy';img.alt='';img.src=item.thumb;b.append(img);
+    b.title=item.relpath+' · '+item.reason;
+  }
+  const id=document.createElement('span');id.textContent='#'+item.id;
+  const info=document.createElement('small');info.textContent=label;b.append(id,info);return b;
+}
+function cards(){
+  const pool=isRef?reference:source;
+  const q=$('search').value.toLowerCase().trim();
+  $('filter').hidden=!pool?.items[0]?.status;$('reel').hidden=!pool?.reel;
+  const items=(pool?.items||[]).filter(i=>(!$('filter').value||i.status===$('filter').value)&&(!q||(i.relpath||i.name).toLowerCase().includes(q)||'#'+i.id===q));
+  const root=$('cards');root.replaceChildren();$('total').textContent=items.length+' 个候选';
+  $('boards').disabled=!pool?.boards.length;
+  $('pages').hidden=items.length<=36;$('prev').disabled=!page;$('next').disabled=(page+1)*36>=items.length;
+  $('page').textContent=(page+1)+' / '+Math.ceil(items.length/36);
+  if(!items.length){
+    const empty=document.createElement('p');empty.textContent=pool?'没有匹配的镜头':isRef?'导入满意的成片，按秒查看参考画面':'导入视频后，在这里挑选镜头';root.append(empty);
+  }
+  for(const item of items.slice(page*36,page*36+36)){
+    const card=document.createElement('div');card.className='card';
+    const b=thumb(item,item.length.toFixed(1)+'s');
+    b.onclick=()=>previewItem(item,isRef).catch(e=>notify(e.message));
+    const title=document.createElement('small');title.textContent=time(item.start)+'　'+item.name;
+    if(item.status){
+      const label={selected:'精选',review:'复核',rejected:'排除'}[item.status]||item.status;
+      title.textContent=label+' · '+time(item.start)+' '+item.relpath;
+      title.title=item.reason;
+    }
+    card.append(b,title);
+    if(!isRef){
+      const plus=document.createElement('button');plus.textContent='+';plus.className='plus';plus.title='加入剪辑序列';
+      plus.onclick=()=>change([...clips,{id:item.id,offset:0,duration:item.length}],clips.length);
+      card.append(plus);
+    }
+    root.append(card);
+  }
+}
+$('search').oninput=()=>{page=0;cards()};
+action('prev',()=>{page--;cards()});action('next',()=>{page++;cards()});
+action('boards',()=>{
+  $('images').replaceChildren();
+  for(const url of (isRef?reference:source).boards){
+    const img=new Image();img.loading='lazy';img.src=url;
+    const a=document.createElement('a');a.href=url;a.download='board_'+url.slice(6)+'.jpg';a.append(img);$('images').append(a);
+  }
+  $('gallery').showModal();
+});
+async function previewItem(item,ref=false,clip=null){
+  const r=await api('clip',{folder:(ref?reference:source).folder,ref,plan:{clips:[clip||{id:item.id,duration:item.length}]}},'准备镜头预览');
+  if(item.reason)notify(item.reason);
+  show(r.url,(ref?'参考片':'镜头')+' #'+item.id+' · '+item.name+' · '+time(item.start+(clip?.offset||0)));
+}
+function change(next,selection){
+  if(dragging!==undefined)dragging=null;
+  past.push({clips,pos});if(past.length>80)past.shift();future=[];
+  clips=next;pos=selection;draw();save();
+}
+function historyMove(from,to){
+  to.push({clips,pos});({clips,pos}=from.pop());draw();save();
+}
+action('undo',()=>historyMove(past,future));action('redo',()=>historyMove(future,past));
+action('clear',()=>change([],-1));
+function move(from,to){
+  if(from===to||to<0||to>=clips.length)return;
+  const next=clips.slice();next.splice(to,0,...next.splice(from,1));change(next,to);
+}
+action('left',()=>move(pos,pos-1));action('right',()=>move(pos,pos+1));
+action('remove',()=>change(clips.filter((_,i)=>i!==pos),Math.min(pos,clips.length-2)));
+function draw(){
+  $('summary').textContent=clips.length+' 个镜头　·　'+total().toFixed(2)+' 秒';
+  $('undo').disabled=!past.length;$('redo').disabled=!future.length;$('clear').disabled=!clips.length;
+  $('track').replaceChildren();
+  clips.forEach((clip,i)=>{
+    const item=source.map.get(clip.id), b=thumb(item,clip.duration.toFixed(2)+'s');
+    b.draggable=true;b.classList.toggle('selected',pos===i);
+    b.ondragstart=e=>{dragging=i;e.dataTransfer.setData('text/plain',String(i))};b.ondragover=e=>e.preventDefault();
+    b.ondrop=e=>{e.preventDefault();if(Number.isInteger(dragging))move(dragging,i)};
+    b.ondragend=()=>{dragging=null};
+    b.onclick=()=>{pos=i;draw();previewItem(item,false,clip).catch(e=>notify(e.message))};
+    $('track').append(b);
+  });
+  if(pos>=0){const track=$('track'), item=track.children[pos];
+    const offset=item.getBoundingClientRect().left-track.getBoundingClientRect().left;
+    if(offset<0||offset+item.offsetWidth>track.clientWidth)track.scrollLeft+=offset-8;
+  }
+  $('format').textContent=$('size').value+' · '+$('fps').value+' FPS';
+  $('trim').hidden=pos<0;$('none').hidden=pos>=0;$('number').textContent=pos>=0?'第 '+(pos+1)+' 段':'';
+  if(pos<0)return;
+  const c=clips[pos],item=source.map.get(c.id);
+  $('clipName').textContent='#'+c.id+' · '+item.name;
+  $('range').textContent='原片 '+item.start.toFixed(2)+'s 起 · 可用 '+item.length.toFixed(3)+'s';
+  for(const id of ['start','end','inSlider','outSlider'])$(id).max=item.length;
+  $('start').value=$('inSlider').value=c.offset;
+  $('end').value=$('outSlider').value=Number((c.offset+c.duration).toFixed(5));
+  $('left').disabled=!pos;$('right').disabled=pos===clips.length-1;
+}
+for(const [a,b] of [['start','inSlider'],['end','outSlider']]){
+  $(a).oninput=()=>$(b).value=$(a).value;$(b).oninput=()=>$(a).value=$(b).value;
+}
+action('reset',()=>{$('start').value=$('inSlider').value=0;$('end').value=$('outSlider').value=$('end').max});
+action('apply',async()=>{
+  const offset=$('start').valueAsNumber,end=$('end').valueAsNumber;
+  if(!(offset>=0&&end>offset&&end<=Number($('end').max)))throw Error('请检查入点和出点，范围必须位于镜头内');
+  const clip={id:clips[pos].id,offset,duration:end-offset};
+  change(clips.map((c,i)=>i===pos?clip:c),pos);
+  await previewItem(source.map.get(clip.id),false,clip);
+});
+$('audio').onchange=$('fps').onchange=$('size').onchange=()=>{draw();save()};
+action('play',async()=>{
+  requireClips();const r=await api('preview',{...payload(),...fields('music')},'正在合成整片预览');
+  show(r.url,'整片预览 · '+total().toFixed(2)+' 秒');
+});
+action('brief',async()=>{
+  if(!source)throw Error('请先扫描素材');
+  const r=await api('brief',{folder:source.folder,...fields('request','template')},'生成本地提示词');
+  $('prompt').value=r.prompt;
+});
+action('copy',async()=>{await navigator.clipboard.writeText($('prompt').value);notify('提示词已复制')});
+$('jsonFile').onchange=async e=>{if(e.target.files[0])$('json').value=await e.target.files[0].text()};
+action('load',async()=>{
+  if(!source)throw Error('请先扫描素材');
+  const p=JSON.parse($('json').value);
+  await api('validate',payload(p),'校验剪辑单');
+  $('size').value=(p.size||[1080,1920]).join('×');
+  change(p.clips.map(c=>({id:String(c.id),offset:Number(c.offset??0),duration:Number(c.duration)})),0);
+  $('planBox').close();notify('已导入剪辑单');
+});
+action('download',()=>{
+  requireClips();const a=document.createElement('a');
+  a.href=URL.createObjectURL(new Blob([JSON.stringify(plan(),null,2)],{type:'application/json'}));
+  a.download='plan.json';a.click();setTimeout(()=>URL.revokeObjectURL(a.href),1000);
+});
+action('check',async()=>{
+  requireClips();await api('validate',payload(),'校验剪辑单');notify('校验通过 · '+clips.length+' 个镜头');
+});
+action('export',()=>{
+  requireClips();$('spec').textContent=$('size').value+' · '+$('fps').value+' FPS · '+total().toFixed(2)+' 秒';
+  $('outputBox').showModal();
+});
+action('render',async()=>{
+  const r=await api('render',{...payload(),...fields('output','music')},'正在导出成片');
+  $('outputBox').close();show(r.url,'成片 · '+r.output);notify('已导出 '+r.output);
+});
+$('folder').value=localStorage.getItem('lastFolder')||'';
+$('restore').open=!!$('folder').value;
+cards();draw();

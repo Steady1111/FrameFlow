@@ -1,0 +1,295 @@
+"""Single-user, loopback-only video studio. No external web dependencies."""
+import csv
+import hashlib
+import json
+import re
+import secrets
+import shutil
+import subprocess
+import sys
+import threading
+import webbrowser
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from urllib.parse import urlsplit
+
+
+from .catalog import ingest
+from .legacy import scan
+from .plan import resolve_plan
+from .render import render_timeline
+
+WEB = Path(__file__).parent / 'web'
+DEFAULT = WEB.parents[1] / 'templates' / 'club.json'
+
+
+def choose(kind):
+    # Tk owns its process's main thread, also on macOS.
+    script = """import tkinter as tk,sys
+from tkinter import filedialog as d
+root=tk.Tk()
+root.withdraw()
+root.attributes('-topmost', True)
+fn={'dir':d.askdirectory,'file':d.askopenfilename,'out':d.asksaveasfilename}[sys.argv[1]]
+print(fn(parent=root,**({'defaultextension':'.mp4'} if sys.argv[1]=='out' else {})))
+"""
+    result = subprocess.run([sys.executable, '-X', 'utf8', '-c', script, kind],
+                            capture_output=True, encoding='utf8')
+    if result.returncode:
+        raise ValueError('系统选择器不可用，请粘贴本机完整路径')
+    return result.stdout.strip()
+
+
+def path(value):
+    if not value.strip():
+        raise ValueError('请先填写路径')
+    return Path(value.strip().strip('"')).expanduser().resolve()
+
+
+class Project:
+    def __init__(self):
+        self.files = {}
+        self.thumbs = {}
+        self.thumb_lock = threading.Semaphore(2)
+        self.lock = threading.Lock()
+
+    def expose(self, file):
+        key = secrets.token_hex(16) + file.suffix
+        self.files[key] = file
+        return 'media/' + key
+
+    def selects(self, data):
+        from .pipeline import run_selects
+        from .catalog import project_root
+        work = path(data['work'])
+        if data.get('source'):
+            src = path(data['source'])
+            if not src.is_dir() or work.is_relative_to(src):
+                raise ValueError('请选择素材文件夹，并将工作目录放在素材之外')
+            ingest(src, work, data.get('resume', True))
+        config = path(data['config']) if data.get('config') else None
+        if config and not config.is_file():
+            raise ValueError('配置文件不存在')
+        result = run_selects(work, config, data.get('force', False), data.get('verbose', False))
+        review = work / 'review' / 'r001'
+        folder = work / ('edit-' + secrets.token_hex(5))
+        folder.mkdir()
+        root = project_root(work)
+        index, meta = {}, {}
+        with (review / 'review.csv').open(encoding='utf-8-sig', newline='') as f:
+            for row in csv.DictReader(f):
+                start, end = int(row['start_us']), int(row['end_us'])
+                if end <= start or row['status'] == 'failed':
+                    continue
+                key = str(len(index)+1)
+                file = (root / row['relpath']).resolve()
+                if not file.is_relative_to(root):
+                    raise ValueError('原片路径超出素材目录')
+                index[key] = [str(file), start / 1e6, (end-start) / 1e6]
+                meta[key] = {k: row[k] for k in ('status', 'reason', 'relpath', 'score')}
+        (folder / 'index.json').write_text(json.dumps(index), encoding='utf8')
+        (folder / 'review.json').write_text(json.dumps(meta), encoding='utf8')
+        return dict(self.open(folder, False), report=result['report'],
+                    reel=self.expose(review / 'selects.mp4'), review=str(review))
+
+    def thumbnail(self, key):
+        folder, file, at = self.thumbs[key]
+        cache = folder / 'thumbs'
+        target = cache / (key + '.jpg')
+        with self.thumb_lock:
+            if not target.exists():
+                cache.mkdir(exist_ok=True)
+                frame = subprocess.run(['ffmpeg','-nostdin','-v','error','-ss',str(at),
+                                        '-i',file,'-frames:v','1','-vf','scale=320:-2',
+                                        '-f','image2pipe','-c:v','mjpeg','-threads','1','-'],
+                                       capture_output=True)
+                if not frame.stdout:
+                    raise ValueError('缩略图生成失败')
+                target.write_bytes(frame.stdout)
+            return target.read_bytes()
+
+    def open(self, folder, ref):
+        index = json.loads((folder / 'index.json').read_text(encoding='utf-8-sig'))
+        if not index:
+            raise ValueError('候选列表为空')
+        boards = {f.stem: self.expose(f) for f in sorted(folder.glob('board_*.jpg'))}
+        meta_file = folder / 'review.json'
+        meta = json.loads(meta_file.read_text(encoding='utf8')) if meta_file.exists() else {}
+        items = []
+        for k, (source, start, length) in index.items():
+            i = int(k) - 1
+            items.append(dict(id=k, name=Path(source).name, start=start, length=length,
+                              row=i % 6, board=boards.get(f'board_{i//6+1:04}')))
+            if k in meta:
+                item = items[-1]
+                item.update({key:meta[k][key] for key in ('status','reason','relpath','score')})
+                digest = hashlib.sha256(str((folder,k,source,start,length)).encode()).hexdigest()
+                self.thumbs[digest] = (folder, source, start + length/2)
+                item['thumb'] = 'thumbnail/' + digest
+        if ref:
+            self.ref_index, self.ref_folder = index, folder
+        else:
+            self.index, self.folder = index, folder
+        return dict(items=items, folder=str(folder), boards=list(boards.values()))
+
+    def execute(self, cmd, data):
+        from .__main__ import brief
+        if cmd == 'selects':
+            return self.selects(data)
+        if cmd == 'choose':
+            return dict(path=choose(data['kind']))
+        if cmd == 'open':
+            return self.open(path(data['folder']), data.get('ref'))
+        if cmd in ('ingest', 'scan', 'reference'):
+            src, root = path(data['source']), path(data['work'])
+            if root.is_relative_to(src):
+                raise ValueError('工作目录必须位于素材目录之外')
+            if cmd == 'ingest':
+                return ingest(src, root, data.get('resume', True))
+            folder = root / (cmd + '-' + secrets.token_hex(5))
+            scan(src, folder, 1 if cmd == 'reference' else float(data['step']))
+            return self.open(folder, cmd == 'reference')
+        ref = cmd == "clip" and data.get("ref")
+        index, folder = (self.ref_index, self.ref_folder) if ref else (getattr(self, "index", None), getattr(self, "folder", None))
+        if not index or data.get("folder") != str(folder):
+            raise ValueError('项目已切换，请重新打开候选目录')
+        if cmd == 'brief':
+            template = path(data['template']) if data.get('template') else DEFAULT
+            brief(self.folder, template, data['request'])
+            return dict(prompt=(self.folder / 'prompt.txt').read_text(encoding='utf8'))
+        size, shots = resolve_plan(index, data['plan'])
+        if cmd == 'validate':
+            return dict(duration=sum(s.duration for s in shots))
+        music = path(data['music']) if data.get('music') else None
+        fps = int(data.get('fps',30)) if cmd == 'render' else 30
+        audio = data.get('audio','keep')
+        codec = data.get('codec','libx264') if cmd == 'render' else 'libx264'
+        if fps not in (30,60) or codec not in ('libx264','h264_nvenc'):
+            raise ValueError('导出参数无效')
+        if cmd == 'render':
+            out = path(data['output'])
+            if out.suffix.lower() != '.mp4':
+                raise ValueError('请指定 .mp4 输出文件')
+            if out.exists() or out.with_name(out.stem + "_map.json").exists():
+                raise ValueError('成片已存在，请修改文件名')
+        elif cmd in ('clip', 'preview'):
+            cache = folder / 'preview'
+            cache.mkdir(exist_ok=True)
+            size = (768, 432) if size[0] > size[1] else (432, 768)
+            if cmd == 'clip':
+                music = None
+                size = (768, 432)
+            key = repr((shots, size, audio, music, [s.source.stat().st_mtime_ns for s in shots],
+                        music.stat().st_mtime_ns if music else None))
+            out = cache / (hashlib.sha256(key.encode()).hexdigest() + '.mp4')
+            if out.exists():
+                return dict(url=self.expose(out))
+        else:
+            raise ValueError('未知操作')
+        render_timeline(shots, dict(size=list(size), fps_num=fps, fps_den=1), out,
+                        audio_mode=audio, music=music, vcodec=codec,
+                        preset='p4' if codec=='h264_nvenc' else 'veryfast')
+        return dict(url=self.expose(out), output=str(out))
+
+
+class Handler(BaseHTTPRequestHandler):
+    def log_message(self, *args):
+        pass  # Keep local session URLs out of logs.
+
+    def route(self):
+        route = urlsplit(self.path).path
+        if self.headers.get('Host') != self.server.host or not route.startswith(self.server.prefix):
+            raise ValueError('无效会话')
+        return route[len(self.server.prefix):]
+
+    def respond(self, body, mime, status=200):
+        self.send_response(status)
+        self.send_header('Content-Type', mime)
+        self.send_header('Content-Length', str(len(body)))
+        self.send_header('Cache-Control', 'no-store')
+        self.send_header('X-Frame-Options', 'DENY')
+        self.send_header('Content-Security-Policy', "default-src 'self'; style-src 'self' 'unsafe-inline'; frame-ancestors 'none'")
+        self.end_headers()
+        self.wfile.write(body)
+
+    def do_POST(self):
+        try:
+            cmd = self.route()
+            if self.headers.get('Origin') != 'http://' + self.server.host or self.headers.get('X-Studio') != '1':
+                raise ValueError('拒绝跨站请求')
+            length = int(self.headers.get('Content-Length', '0'))
+            if not 0 < length <= 8 * 1024**2:
+                raise ValueError('请求大小异常')
+            data = json.loads(self.rfile.read(length))
+            with self.server.project.lock:
+                result = self.server.project.execute(cmd, data)
+        except (Exception, SystemExit) as exc:
+            message = str(exc)
+            if isinstance(exc, subprocess.CalledProcessError):
+                message = '视频处理失败，请检查 FFmpeg、源文件、编码和磁盘空间'
+            result = dict(error=message or '操作失败，请检查输入')
+        self.respond(json.dumps(result).encode(), 'application/json')
+
+    def do_GET(self):
+        try:
+            name = self.route() or 'index.html'
+            types = {'index.html': 'text/html; charset=utf-8', 'ui.js': 'text/javascript',
+                     'studio.css': 'text/css', 'road.svg': 'image/svg+xml'}
+            if name in types:
+                return self.respond((WEB / name).read_bytes(), types[name])
+            if name.startswith('thumbnail/'):
+                return self.respond(self.server.project.thumbnail(name[10:]), 'image/jpeg')
+            if not name.startswith('media/'):
+                raise ValueError()
+            file = self.server.project.files[name[6:]]
+            if file.suffix == '.jpg':
+                return self.respond(file.read_bytes(), 'image/jpeg')
+            self.video(file)
+        except (KeyError, ValueError, FileNotFoundError):
+            self.send_error(404)
+        except (BrokenPipeError, ConnectionResetError):
+            pass
+
+    def video(self, file):
+        total = file.stat().st_size
+        match = re.fullmatch(r'bytes=(\d+)-(\d*)', self.headers.get('Range', ''))
+        first = int(match[1]) if match else 0
+        last = min(total-1, int(match[2])) if match and match[2] else total-1
+        if first > last:
+            return self.send_error(416)
+        self.send_response(206 if match else 200)
+        if match:
+            self.send_header('Content-Range', f'bytes {first}-{last}/{total}')
+        self.send_header('Content-Type', 'video/mp4')
+        self.send_header('Accept-Ranges', 'bytes')
+        self.send_header('Content-Length', str(last-first+1))
+        self.end_headers()
+        with file.open('rb') as stream:
+            stream.seek(first)
+            left = last-first+1
+            while left:
+                part = stream.read(min(left, 256*1024))
+                if not part:
+                    break
+                self.wfile.write(part)
+                left -= len(part)
+
+
+def server(port=8765):
+    http = ThreadingHTTPServer(('127.0.0.1', port), Handler)
+    http.host = f'127.0.0.1:{http.server_port}'
+    http.prefix = '/' + secrets.token_urlsafe(24) + '/'
+    http.project = Project()
+    return http
+
+
+def main():
+    with server() as http:
+        url = 'http://' + http.host + http.prefix
+        print('FrameFlow  ' + url, flush=True)
+        webbrowser.open(url)
+        http.serve_forever()
+
+
+if __name__ == '__main__':
+    main()

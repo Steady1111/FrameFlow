@@ -59,7 +59,7 @@ class WorkflowTests(unittest.TestCase):
             subprocess.run(['ffmpeg', '-v', 'error', '-f', 'lavfi', '-i',
                             'testsrc2=s=160x90:r=30:d=2', '-c:v', 'libx264', src], check=True)
             subprocess.run(['ffmpeg', '-v', 'error', '-f', 'lavfi', '-i',
-                            'sine=duration=0.3', music], check=True)
+                            'anullsrc=d=0.3', music], check=True)
             self.cli('reference', src, root / 'ref')
             self.assertTrue((root / 'ref/board_0001.jpg').is_file())
             self.cli('scan', root, work, '--step', '1')

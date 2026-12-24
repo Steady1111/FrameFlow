@@ -44,7 +44,7 @@ def make_clip(path: Path, *, size='640x360', rate=30, duration=6,
         lavfi = f'{source}=size={size}:rate={rate}:duration={duration}'
     cmd = ['-f', 'lavfi', '-i', lavfi]
     if audio:
-        cmd += ['-f', 'lavfi', '-i', f'sine=frequency=440:duration={duration}']
+        cmd += ['-f', 'lavfi', '-i', f'anullsrc=d={duration}']
     if vf:
         cmd += ['-vf', ','.join(vf)]
     cmd += ['-map', '0:v:0']
@@ -88,7 +88,8 @@ class M1bTests(unittest.TestCase):
         validate_selects_map(map_data)
         self.assertEqual(map_data['profile']['size'], [1280, 720])
         self.assertEqual(map_data['profile']['fps_num'], 30)
-        self.assertIn('msyh', map_data['font'].lower())
+        from ridecut.config import DEFAULT_CONFIG, pick_font
+        self.assertEqual(map_data['font'], pick_font(DEFAULT_CONFIG) or 'short_id')
 
         with (review / 'review.csv').open(encoding='utf-8-sig', newline='') as f:
             rows = list(csv.DictReader(f))

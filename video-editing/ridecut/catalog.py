@@ -199,3 +199,8 @@ def delete_analysis_rows(db, relpath: str, analysis_version: str):
     with db:
         db.execute('DELETE FROM window_analysis WHERE relpath=? AND analysis_version=?',
                    (relpath, analysis_version))
+
+
+def project_root(work: Path) -> Path:
+    with closing(sqlite3.connect(work / 'catalog.sqlite')) as db:
+        return Path(db.execute('SELECT root FROM project LIMIT 1').fetchone()[0]).resolve()

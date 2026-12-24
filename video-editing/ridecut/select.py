@@ -421,7 +421,7 @@ def _drawtext(font: str | None, label_file: Path, font_size: int) -> str:
         font_arg = f"fontfile='{_filter_path(font)}':"
     else:
         font_arg = ""
-    static = label_file.name if font is None else f"textfile='{_filter_path(label_file.as_posix())}'"
+    static = f"expansion=none:textfile='{_filter_path(label_file.as_posix())}'"
     common = f"{font_arg}fontsize={font_size}:box=1:boxcolor=black@0.6"
     return (f",drawtext={common}:fontcolor=white:{static}:x=12:y=12"
             f",drawtext={common}:fontcolor=yellow:text='%{{pts\\:hms}}':x=12:y={12 + font_size + 8}")

@@ -1,0 +1,43 @@
+*{box-sizing:border-box} [hidden]{display:none!important}
+:root{color-scheme:dark;--line:#303339;--lime:#ccfb65;--muted:#a2a7b0;--panel:#191b1f}
+body{margin:0;background:#101114;color:#f1f2f4;font:14px/1.5 "Segoe UI","Microsoft YaHei",sans-serif;display:grid;grid-template-rows:66px minmax(420px,1fr) 192px 34px;height:100dvh}
+header,footer,.bar,.brand{display:flex;align-items:center;gap:10px;justify-content:space-between}
+header,footer{background:#141518;padding:0 22px}header{border-bottom:1px solid var(--line)}.brand{font-size:21px;letter-spacing:-.8px}.brand i{background:var(--lime);width:29px;height:25px;clip-path:polygon(24% 0,100% 0,92% 28%,44% 28%,41% 39%,81% 39%,73% 66%,33% 66%,23% 100%,0 100%)}.divider{height:22px;border-left:1px solid var(--line);margin:0 10px}
+button,input,textarea,select{font:inherit;color:inherit;border:1px solid var(--line);background:#25282e;border-radius:8px;padding:9px 12px;min-width:0}
+button,select,summary{cursor:pointer}button{font-size:13px;white-space:nowrap;transition:.16s}button:hover:not(:disabled){filter:brightness(1.18);border-color:#89909d}button:disabled{opacity:.42;cursor:default}
+.lime{background:var(--lime);color:#162008;font-weight:650;border-color:transparent}.active,em,.add{color:var(--lime);font-style:normal}
+input:not([type=checkbox]),textarea,select,.full{width:100%;margin:7px 0;background-color:#101216}.full.lime{background:var(--lime)}input[type=range]{padding:0;accent-color:var(--lime)}textarea{resize:vertical;min-height:88px}#json,#prompt{min-height:200px;font:13px/1.55 monospace}
+:focus-visible{outline:2px solid var(--lime);outline-offset:1px}
+main{display:grid;grid-template-columns:clamp(265px,23vw,385px) minmax(0,1fr) 268px;min-height:0;gap:6px;padding:6px}
+section{background:var(--panel);padding:16px;border-radius:10px;min-width:0;overflow:auto}
+.grow{flex:1;min-width:0}small,p,#none,footer,.meta,#caption{font-size:13px;color:var(--muted)}strong{font-size:15px}#project,#caption,#clipName,#save{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:26vw}
+.library,.viewer{display:flex;flex-direction:column}.library>.bar:first-child button:not(.add),.meta button{background:none;border:none;padding:4px}.add{background:#293123;border-color:#434f35}.meta{margin-bottom:7px}
+#cards{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px;overflow:auto;align-content:start;flex:1}
+.card{min-width:0;position:relative}.thumb{display:block;width:100%;aspect-ratio:16/9;background:#101114 center/cover;border-radius:7px;position:relative;padding:0;overflow:hidden;border:1px solid #383b42}
+.thumb span,.thumb small{position:absolute;bottom:4px;font:11px monospace;padding:3px 4px;background:#000b;color:white;border-radius:4px}.thumb span{left:4px}.thumb small{right:4px}
+.plus{position:absolute;right:4px;top:4px;padding:1px 6px;font-size:17px;background:#101114df}.plus:hover{background:var(--lime);color:black}
+.card>small{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;display:block;margin-top:4px;font-size:12px}
+#cards>p{grid-column:1/-1;text-align:center;margin:45px 8px;border:1px dashed #41444d;border-radius:10px;padding:30px 12px}
+.viewer{background:#151619;gap:14px}.stage{flex:1;min-height:0;background:#090a0c;border-radius:9px;display:grid;place-items:center;overflow:hidden;position:relative}
+#empty{position:absolute;inset:0;text-align:center;background:#111818 url(road.svg) center/cover;padding-top:clamp(20px,7vh,100px)}h1{font-size:clamp(23px,2vw,37px);letter-spacing:1px;font-weight:600;margin:0}#empty p{margin:8px 0 21px;color:#c2cbc9}#empty button{padding:12px 20px}video{position:absolute;width:100%;height:100%;background:#000}
+#none{padding:26px 4px;line-height:1.9}label,details{display:block;margin:13px 0 5px;color:#ced1d6;font-size:13px}hr{border:none;border-top:1px solid var(--line);margin:17px 0}#trim button{padding:8px}#trim .bar{margin-top:9px}#clipName{margin-top:16px}#remove{color:#ffa69c}
+.timeline{margin:0 6px 6px;padding:12px 18px}.timeline .bar button{padding:6px 10px}
+#track{display:flex;gap:6px;align-items:center;height:111px;overflow-x:auto;margin-top:9px;padding:4px}#track:empty:before{content:'点击候选镜头上的 ＋ 加入序列，拖动即可调整顺序';display:grid;place-items:center;width:100%;height:90px;color:#979da7;background:repeating-linear-gradient(115deg,#1e2024 0 7px,#202227 7px 8px);border-radius:8px;border:1px dashed #41454b;font-size:13px}
+#track button{flex:0 0 148px;cursor:grab}.selected{outline:2px solid var(--lime);outline-offset:1px}
+footer{font-size:12px}#status{max-width:78%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+dialog{width:min(500px,94vw);padding:26px;border:1px solid #3c4148;background:#1c1e23;border-radius:16px;max-height:92vh}dialog::backdrop{background:#030508b8;backdrop-filter:blur(5px)}
+h2{font-size:20px;margin:0 0 6px}.close{position:absolute;right:15px;top:13px;font-size:17px;padding:3px 10px}.bottom{margin-top:24px}#gallery{width:840px}#images img{width:100%}#busy{text-align:center;width:330px}.spinner{margin:10px auto 18px;height:32px;width:32px;border-radius:50%;border:3px solid #40454a;border-top-color:var(--lime);animation:spin .8s linear infinite}@keyframes spin{to{transform:rotate(360deg)}}
+#toast{inset:auto 0 45px;margin:auto;background:#31363b;padding:14px 22px;max-width:90vw;overflow-wrap:anywhere;color:white;border:1px solid #596066;border-radius:10px}
+@media(max-width:1000px){body{height:auto;display:block}main{grid-template-columns:1fr 2fr}.inspector{grid-column:1/-1}.library,.viewer{height:480px}header{flex-wrap:wrap;padding:12px}#project,.divider,#save{display:none}#clipName{max-width:100%}}
+@media(max-width:680px){main{display:flex;flex-direction:column}.viewer{order:-1;height:380px}.library{height:360px}.brand{width:100%}.timeline>.bar{flex-wrap:wrap}.bar{gap:5px}button{padding:8px}.timeline{padding:10px}#caption{max-width:60%}}
+header{justify-content:flex-start}header #save{max-width:none}#caption{max-width:calc(100% - 120px)}
+#clipName{max-width:100%}.inspector #trim label{margin:6px 0;display:flex;align-items:center;justify-content:space-between}
+.inspector #trim input[type=number]{width:54%;padding:6px;margin:0}
+#trim input[type=range]{margin:3px 0}#trim hr{margin:9px 0}
+#trim .bar button{padding:6px 8px}#track button:hover{border-color:var(--lime)}
+@media(max-width:680px){header{gap:5px}header button{font-size:12px}#caption{font-size:12px}}
+.thumb img{width:100%;height:100%;position:absolute;inset:0;object-fit:cover}
+#reel{margin-bottom:8px;color:var(--lime)}
+#filter{padding:5px;margin-top:0}
+#cards{min-height:96px}
+.bottom{flex-wrap:wrap}

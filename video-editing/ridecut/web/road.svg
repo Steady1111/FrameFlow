@@ -1,0 +1,20 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 900 600" preserveAspectRatio="xMidYMid slice">
+<defs>
+<linearGradient id="sky" x2="0" y2="1"><stop stop-color="#11191e"/><stop offset=".35" stop-color="#273d40"/><stop offset=".68" stop-color="#b3bd97"/><stop offset="1" stop-color="#173132"/></linearGradient>
+<linearGradient id="road" x2="0" y2="1"><stop stop-color="#859181"/><stop offset="1" stop-color="#202c31"/></linearGradient>
+<filter id="noise"><feTurbulence baseFrequency=".6" numOctaves="3" stitchTiles="stitch"/></filter>
+<path id="fir" d="M0 0l-12 34 6-3-12 25 8-3-13 26 20-4v14h6V75l20 4-13-26 8 3L6 31l6 3Z"/>
+<g id="trees"><use href="#fir" transform="translate(0 12) scale(.71)"/><use href="#fir" x="18"/><use href="#fir" transform="translate(36 25) scale(.72)"/><use href="#fir" x="57" y="9"/></g>
+</defs>
+<path fill="url(#sky)" d="M0 0h900v600H0z"/>
+<circle cx="607" cy="341" r="49" fill="#ffefba"/>
+<path fill="#6b8379" d="M0 302l100-56 60 35 55-7 60 52 36-8 57 48 40-10 65 30 42-22 25-2 79-38 52-41 65 23 79-43 85 20v317H0"/>
+<path fill="#405f5e" d="M0 232l112 59 39 4 67 53 71 14 50 35 85 25 56-14 48 11 72-34 45-9 95-53 36-5 73-57 51 7v332H0"/>
+<path fill="#223e3d" d="M0 295l116 47 85 50 124 29 79 22 98 5 139-37 57-35 88-22 114-75v321H0"/>
+<g fill="#142c2c"><use href="#trees" x="90" y="345"/><use href="#trees" x="160" y="362"/><use href="#trees" x="228" y="380"/><use href="#trees" x="680" y="354"/><use href="#trees" x="738" y="319"/><path d="M0 355Q280 460 457 455Q670 427 900 350V600H0"/></g>
+<g fill="#0b1b1c"><use href="#trees" transform="translate(5 226) scale(2.6)"/><use href="#trees" transform="translate(127 350) scale(1.6)"/><use href="#trees" transform="translate(811 205) scale(3.1)"/><use href="#trees" transform="translate(699 312) scale(2)"/><path d="M0 383Q210 510 496 460L900 408V600H0"/></g>
+<path fill="url(#road)" d="M461 451C282 468 713 477 230 600H695C705 483 292 476 461 451"/>
+<path d="M461 451C282 468 713 477 230 600M695 600C705 483 292 476 461 451" stroke="#bfc6aa" stroke-width="3" fill="none"/>
+<path d="M462 451C280 472 730 478 438 603" stroke="#d8e790" stroke-width="5" stroke-dasharray="7 8 12 12 20 19 39 26" fill="none"/>
+<path filter="url(#noise)" opacity=".07" d="M0 0h900v600H0z"/>
+</svg>
