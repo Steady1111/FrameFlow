@@ -169,9 +169,11 @@ class Project:
             for c in draft['clips']:
                 a = assets.get(c['asset_id'], {})
                 base = roots.get(a.get('root_id'))
+                src_file = (base / a['relpath']) if base and a.get('relpath') else None
                 items.append(dict(clip_id=c['clip_id'], asset_id=c['asset_id'],
                                   relpath=a.get('relpath', ''),
-                                  source=str(base / a['relpath']) if base else '',
+                                  source=str(src_file) if src_file else '',
+                                  url=self.expose(src_file) if src_file and src_file.is_file() else '',
                                   in_us=c['in_us'], out_us=c['out_us'],
                                   locked=c['locked'], section=c.get('section', ''),
                                   reason=c.get('reason', '')))
@@ -282,7 +284,10 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header('X-Frame-Options', 'DENY')
         self.send_header('Content-Security-Policy', "default-src 'self'; style-src 'self' 'unsafe-inline'; frame-ancestors 'none'")
         self.end_headers()
-        self.wfile.write(body)
+        try:
+            self.wfile.write(body)
+        except (BrokenPipeError, ConnectionAbortedError, ConnectionResetError):
+            pass
 
     def do_POST(self):
         try:
@@ -304,7 +309,11 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_GET(self):
         try:
+            if urlsplit(self.path).path == '/favicon.ico':
+                return self.respond(b'', 'image/x-icon')
             name = self.route() or 'index.html'
+            if name == 'favicon.ico':
+                return self.respond(b'', 'image/x-icon')
             types = {'index.html': 'text/html; charset=utf-8', 'ui.js': 'text/javascript',
                      'studio.css': 'text/css', 'road.svg': 'image/svg+xml'}
             if name in types:
@@ -349,9 +358,17 @@ class Handler(BaseHTTPRequestHandler):
 
 def server(port=8765):
     http = ThreadingHTTPServer(('127.0.0.1', port), Handler)
+    http.daemon_threads = True
     http.host = f'127.0.0.1:{http.server_port}'
     http.prefix = '/' + secrets.token_urlsafe(24) + '/'
     http.project = Project()
+    orig_close = http.server_close
+
+    def close_all():
+        from .common import close_logging
+        close_logging()
+        orig_close()
+    http.server_close = close_all
     return http
 
 

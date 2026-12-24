@@ -1,7 +1,7 @@
 <!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>FrameFlow · 剪辑工作台</title><link rel="stylesheet" href="studio.css">
 <header><b class="brand"><i></i>FrameFlow</b><span class="divider"></span><span id="project">新建剪辑</span><small class="grow" id="save"></small>
-<button data-dialog="assistant">✦　AI 辅助</button><button id="envCheck">环境自检</button><button data-dialog="draftBox">草稿审片</button><button id="oneClick" class="lime">⚡ 一键生成粗剪</button><button id="check">校验剪辑单</button><button id="export">导出成片　↗</button></header>
+<button data-dialog="projectBox" id="openProjectBox">项目管理</button><button data-dialog="assistant">✦　AI 辅助</button><button id="envCheck">环境自检</button><button id="openDraft" data-dialog="draftBox">草稿审片</button><button id="oneClick" class="lime">⚡ 一键生成粗剪</button><button id="check">校验剪辑单</button><button id="export">导出成片　↗</button></header>
 <main>
 <section class="library"><div class="bar"><button id="raw" class="active">素材</button><button id="ref">参考片</button><span class="grow"></span><button data-dialog="importer" class="add">＋ 导入</button></div>
 <input type="search" id="search" placeholder="搜索文件名或 #编号"><div class="bar meta"><span id="total">0 个候选</span><button id="boards">查看拼图</button></div>
@@ -33,7 +33,7 @@
 <details><summary>素材索引与恢复</summary><p>文件夹可先登记到 SQLite。扫描会独立生成候选图。</p>
 <label><input type="checkbox" id="resume" checked> 复用已登记素材</label><button id="ingest">登记素材文件夹</button><p id="stats"></p></details>
 <details><summary>自动拉片选项</summary><p>选择素材文件夹自动登记并分析。已有索引可留空素材路径。重新分析会更新工作目录内的审片结果。</p><input id="config" placeholder="可选配置文件，默认读取工作目录 config.json"><button data-file="config">选择配置</button><label><input type="checkbox" id="force"> 忽略分析缓存</label><label><input type="checkbox" id="verbose"> 详细日志</label></details><details id="restore"><summary>打开已有候选目录</summary><input id="folder" placeholder="包含 index.json 的目录"><div class="bar"><button data-dir="folder">浏览</button><button id="openRef">打开参考片</button><button id="open">打开素材</button></div></details>
-<div class="bar bottom"><button id="reference">扫描为参考片</button><button id="scan">手动扫描</button><button class="lime" id="selects">自动拉片 →</button></div></dialog>
+<div class="bar bottom"><button id="reference">扫描为参考片</button><button id="scan">手动扫描</button><button class="lime" id="selects">自动拉片 →</button><button class="lime" id="oneClickModal">⚡ 一键生成粗剪</button></div></dialog>
 <dialog id="assistant"><h2>AI 辅助选片</h2><p>在本地生成提示词。自行将提示词及经授权的候选拼图交给模型，再导入返回的剪辑单。</p>
 <label>剪辑要求<textarea id="request" placeholder="保留出发和山路骑行，最后以日落收尾"></textarea></label>
 <label>自定义模板（可选）<input id="template" placeholder="默认使用俱乐部模板"></label><button data-file="template">选择 JSON 模板</button>
@@ -46,11 +46,23 @@
 <dialog id="gallery"><h2>候选拼图</h2><div id="images"></div></dialog>
 <dialog id="draftBox"><h2>草稿审片 · 版本化编辑</h2><p id="draftInfo">尚未生成草稿，请先点击「一键生成粗剪」。</p>
 <div class="bar"><button id="draftUndo">↶ 撤销</button><button id="draftRedo">↷ 重做</button><button id="draftFind">补找镜头</button><button id="draftSave">保存草稿</button><button class="lime" id="draftExport">导出 1080P60</button></div>
+<label>成片输出路径（留空则弹窗选择）<input id="draftOutput" placeholder="例如 E:\\...\exports\\成片.mp4"></label>
 <div id="draftTrack"></div><div id="draftEditor" hidden><small id="draftClipInfo"></small>
 <div class="bar"><label>原片入点（秒）<input id="dIn" type="number" min="0" step="0.01"></label><label>出点（秒）<input id="dOut" type="number" min="0" step="0.01"></label><button class="lime" id="dTrim">应用并预览</button></div>
 <div class="bar"><button id="dLeft">← 前移</button><button id="dRight">后移 →</button><button id="dLock">锁定 / 解锁</button><button id="dRemove">移除</button></div></div>
 <div id="findList" hidden></div></dialog>
 <dialog id="envBox"><h2>运行环境自检</h2><pre id="envInfo"></pre></dialog>
+<dialog id="projectBox"><h2>项目管理</h2>
+<label>工作目录（新建或打开已有项目）<input id="projWork" placeholder="例如 E:\FrameFlowFiles\FrameFlowWork\trip01"></label>
+<div class="bar"><button class="lime" id="projOpen">打开 / 新建项目</button><button id="projEnv">检查运行环境</button></div>
+<h3>最近项目</h3><div id="recentWorks"></div>
+<h3>素材根目录（支持多个移动硬盘 / 多机位目录）</h3>
+<div id="rootList"><p>打开项目后显示已登记素材根目录。</p></div>
+<label>添加素材目录路径<input id="projRootPath" placeholder="填写新的素材文件夹路径"></label>
+<button id="projAddRoot">添加素材目录</button>
+<hr><small>移动硬盘换盘符后：在上方列表选择根目录，填写新的盘符路径后重定位。</small>
+<div class="bar"><input id="relocateRootId" placeholder="root_id" readonly><input id="rootNewPath" placeholder="新的素材目录路径"></div>
+<button class="lime" id="rootRelocate">重新定位素材</button></dialog>
 <dialog id="busy"><div class="spinner"></div><h2 id="task"></h2><p id="clock"></p></dialog>
 <div id="toast" role="alert" popover="manual"></div>
 <script src="ui.js"></script></html>

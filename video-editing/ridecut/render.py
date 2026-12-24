@@ -194,6 +194,7 @@ def render_timeline(shots: list, profile: dict, output: Path, *,
         "size": prof["size"],
         "segments": segments,
         "reused_parts": reused_parts,
+        "output": str(output),
     }
     map_path = output.with_name(output.stem + "_map.json")
     map_path.write_text(json.dumps(mapping, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")

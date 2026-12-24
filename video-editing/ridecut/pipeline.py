@@ -84,15 +84,42 @@ def run_rough(work: Path, config_path: Path | None = None,
     preview_map = None
     preview_path = None
     if preview:
+        import hashlib
+        import json
+        import shutil
+        from .contracts import write_json_atomic
         shots = clips_to_shots(draft, assets, roots_map)
-        out = Path(work) / 'previews' / 'rough.mp4'
         preview_prof = {'size': [1280, 720], 'fps_num': 30, 'fps_den': 1}
-        if out.is_file():
-            out = Path(work) / 'previews' / f'rough-r{draft["revision"]:03d}.mp4'
-        preview_map = render_timeline(shots, preview_prof, out,
-                                      vcodec=config['render'].get('vcodec', 'auto'),
-                                      gpu_fallback=config['render'].get('gpu_fallback', True))
+        sig = hashlib.sha256(json.dumps({
+            'shots': shots, 'prof': preview_prof,
+            'vcodec': config['render'].get('vcodec', 'auto'),
+        }, ensure_ascii=False, sort_keys=True, default=str).encode('utf-8')).hexdigest()[:12]
+        out = Path(work) / 'previews' / f'rough-{sig}.mp4'
+        map_file = out.with_name(out.stem + '_map.json')
+        reused = False
+        if out.is_file() and map_file.is_file():
+            try:
+                preview_map = json.loads(map_file.read_text(encoding='utf-8-sig'))
+                reused = preview_map.get('signature') == sig
+            except (OSError, json.JSONDecodeError):
+                reused = False
+        if reused:
+            LOG.info('复用粗剪预览缓存：%s', out.name)
+        else:
+            preview_map = render_timeline(shots, preview_prof, out,
+                                          vcodec=config['render'].get('vcodec', 'auto'),
+                                          gpu_fallback=config['render'].get('gpu_fallback', True))
+            preview_map['signature'] = sig
+            write_json_atomic(map_file, preview_map)
         preview_path = out
+        # 同步规范命名 previews/rough.mp4 与 rough_map.json；浏览器播放占用时跳过覆盖
+        canonical = Path(work) / 'previews' / 'rough.mp4'
+        try:
+            shutil.copyfile(out, canonical)
+            write_json_atomic(Path(work) / 'previews' / 'rough_map.json',
+                              {**preview_map, 'output': str(canonical), 'signature': sig})
+        except PermissionError:
+            LOG.info('previews/rough.mp4 正被播放器占用，保留现有文件')
     elapsed = round(time.perf_counter() - started, 2)
     report = {
         'schema': 1,

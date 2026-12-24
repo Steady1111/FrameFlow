@@ -453,6 +453,20 @@ def render_selects(root: Path, candidates: list[dict], work: Path, config: dict)
     font_size = int(prof["font_size"])
     review_dir = work / "review" / "r001"
     review_dir.mkdir(parents=True, exist_ok=True)
+    import hashlib as _hashlib
+    signature = _hashlib.sha256(json.dumps({
+        'config_hash': config_hash(config), 'candidates': candidates,
+        'profile': prof, 'font': pick_font(config),
+    }, ensure_ascii=False, sort_keys=True, default=str).encode('utf-8')).hexdigest()[:24]
+    existing_map = review_dir / 'selects_map.json'
+    if existing_map.is_file() and (review_dir / 'selects.mp4').is_file():
+        try:
+            old = json.loads(existing_map.read_text(encoding='utf-8-sig'))
+            if old.get('signature') == signature:
+                LOG.info('复用审片串片缓存：%s', existing_map)
+                return old
+        except (json.JSONDecodeError, OSError):
+            pass
     from contextlib import closing
     with closing(open_catalog(work)) as db:
         roots_map = get_roots_map(db)
@@ -520,6 +534,7 @@ def render_selects(root: Path, candidates: list[dict], work: Path, config: dict)
         "data_version": config["analysis"]["analysis_version"],
         "profile": {"size": [w, h], "fps_num": prof["fps_num"], "fps_den": prof["fps_den"]},
         "font": font or "short_id",
+        "signature": signature,
         "segments": segments,
     }
     validate_selects_map(map_data)

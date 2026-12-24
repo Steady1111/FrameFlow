@@ -3,13 +3,16 @@
 
 Windows 安装 Python 3.10+、FFmpeg 和 ffprobe 后双击 Start-FrameFlow.cmd。首次启动会创建项目虚拟环境，缺少 Pillow 或 NumPy 时需要联网安装。其他系统在已装依赖的环境执行 `python -m ridecut.studio`。保持终端开启，使用支持 H.264 的新版浏览器。仅在本机打开终端显示的地址，勿分享会话链接。系统选择器依赖 Tk，缺少时可粘贴路径。
 
-1. 导入视频或文件夹，指定素材目录之外的工作目录。可先登记文件夹以复用素材索引。点“自动拉片”直接生成带时间码的串片和可编辑精选序列。左侧可筛选待复核或已排除镜头，点 ＋ 补回。也可点“手动扫描”生成候选拼图。扫描与登记独立，扫描暂不支持断点恢复。建议先用短片试剪。
+0. 点“环境自检”查看 FFmpeg / ffprobe 版本与编码能力；缺依赖时可在工作目录 `config.json` 的 `tools` 字段指定 `ffmpeg` / `ffprobe` 路径，也可设 `RIDECUT_FFMPEG` / `RIDECUT_FFPROBE` 环境变量。
+1. 导入视频或文件夹，指定素材目录之外的工作目录（导入弹窗内可直接点“⚡ 一键生成粗剪”，与顶栏按钮同一逻辑）。可先登记文件夹以复用素材索引。点“自动拉片”直接生成带时间码的串片和可编辑精选序列；一键粗剪会串起索引、分析、精选、三段式编排与粗剪预览。左侧可筛选待复核或已排除镜头，点 ＋ 补回。也可点“手动扫描”生成候选拼图。扫描与登记独立，手动扫描暂不支持断点恢复。建议先用短片试剪。
+7. 顶栏“项目管理”支持打开/新建工作目录、查看最近项目、添加多个素材根目录、移动硬盘换盘符后重新定位素材（`root_id` 与 `asset_id` 不变）以及环境自检。
 2. 点击缩略图预览，点 ＋ 加入序列。拖动排序或用前移、后移。选中镜头设置相对入点、出点，点“应用并预览”。撤销与重做针对剪辑序列。
 3. 参考片单独扫描。AI 辅助只生成提示词。点击拼图可下载图片，授权后再交给模型。自动拉片提供单镜头缩略图，批量拼图请用手动扫描。导入返回的剪辑单会先校验。仅打开自己信任的候选目录及模板。
 4. 选择画幅，预览整片，指定尚不存在的 MP4 文件。可选保留原声、静音或本机授权音频替换。支持 30 和 60 fps，预览固定 30 fps。首次预览需编码，工作目录内的 preview 缓存可在退出后清理。
 5. 浏览器按候选目录暂存序列和画幅。重新打开“导入 → 打开已有候选目录”恢复上次序列。切换浏览器或清理存储前，请保存剪辑单。音频路径需重新选择。
+6. “草稿审片”读取工作目录 `draft.json`，显示修订号、镜头来源与原片时间码；支持锁定/解锁、前移/后移、裁剪、移除、撤销/重做、按播放位置补找附近未入选镜头，以及填写 `成片输出路径`（留空弹窗选择）后从原片导出 1080P60 成片。每次修改递增修订号，过期修订会被拒绝；页面刷新或重启后点击“草稿审片”会自动按当前/上次工作目录恢复草稿。
 
-开发规范见 AGENTS.md。业务逻辑变更必须同步工作台、文档和测试。浏览器回归另装 playwright 并设置 CHROME_PATH 指向本机 Chrome 可执行文件，执行 `python studio_smoke.py`。测试使用本地合成视频，开发依赖不影响日常使用。
+开发规范见 AGENTS.md。业务逻辑变更必须同步工作台、文档和测试。浏览器回归执行 `.venv/Scripts/python.exe -m pip install -r requirements-dev.txt`，设置 `CHROME_PATH` 指向本机 Chrome 可执行文件后运行 `python studio_smoke.py`（覆盖旧剪辑流程、中文文件名、已有成片保护、环境自检、一键粗剪、锁定/撤销/重做/补找、项目管理、刷新恢复草稿与 1080P60 导出，并检查控制台零报错）。测试使用本地合成视频，开发依赖不影响日常使用。技术规范见 `docs/FrameFlow-一期技术设计.md` 与 `docs/FrameFlow-phase-1.md`。
 
 
 ## Windows 快速启动
@@ -26,7 +29,7 @@ py -3 -m venv .venv
 
 将示例素材目录换成实际路径。每趟行程使用独立工作目录，放在原片目录外。首次索引后可重复运行。按相对路径、大小和修改时间复用成功记录，换盘后保留目录结构即可。若内容变化但三项都相同，去掉 --resume 强制重建。
 
-catalog.sqlite 中 media 保存文件信息、可用的设备型号及错误，present=1 表示本次发现。查询 windows 时按 path 关联当前素材。时间窗为左闭右开整数微秒，末尾不足 3 秒仍保留。中断后按文件恢复。探测失败时仍完成其他文件，退出码为 1。当前仅探测元信息，不检查全部帧，也未自动筛选高光。旧版 scan 仍独立运行。
+catalog.sqlite 核心业务表为 `roots / assets / windows / progress`（另有 `meta` 记录 schema 版本）：`roots` 保存素材根目录，`assets` 保存文件指纹、时长、设备型号、错误与 `present` 标记，`windows` 通过 `asset_id` 关联素材并保存 `[start_us, end_us)` 整数微秒时间窗（末尾不足一个完整窗口仍保留），`progress` 保存各素材分析检查点。探测失败仍继续处理其余素材，退出码为 3（部分失败）。首次打开旧版五表工作库会自动备份到 `runs/migrations/` 后迁移，失败自动回滚。
 
 本地 CLI 原型；Python 3.10+，Pillow、NumPy、FFmpeg/ffprobe。无网络调用。
 
@@ -55,6 +58,53 @@ cd E:\MyCodingFiles\FrameFlow\video-editing
 例如调整 `window_sec`、`sample_fps`、`duplicate_distance`、`scoring.weights`。
 `--force` 忽略分析缓存重新解码；默认按素材指纹、分析版本与配置哈希复用缓存，
 中断后从检查点续跑。退出码：0 成功、2 参数或计划无效、3 部分素材失败、4 依赖或原片缺失、5 版本冲突、6 渲染失败。
+
+## M2 自动粗剪与 M3 版本化编辑
+
+```powershell
+cd E:\MyCodingFiles\FrameFlow\video-editing
+.\.venv\Scripts\python.exe -m ridecut env
+.\.venv\Scripts\python.exe -m ridecut ingest "..\FrameFlowFiles\FrameFlowTest\raw" "..\FrameFlowFiles\FrameFlowWork\test01" --resume
+.\.venv\Scripts\python.exe -m ridecut selects "..\FrameFlowFiles\FrameFlowWork\test01"
+.\.venv\Scripts\python.exe -m ridecut rough "..\FrameFlowFiles\FrameFlowWork\test01"
+.\.venv\Scripts\python.exe -m ridecut run "..\FrameFlowFiles\FrameFlowTest\raw" "..\FrameFlowFiles\FrameFlowWork\test01" --resume
+.\.venv\Scripts\python.exe -m ridecut edit "..\FrameFlowFiles\FrameFlowWork\test01" --revision 1 trim --clip c1 --in 0.5 --out 3.0
+.\.venv\Scripts\python.exe -m ridecut edit "..\FrameFlowFiles\FrameFlowWork\test01" --revision 2 move --clip c2 --before c1
+.\.venv\Scripts\python.exe -m ridecut undo "..\FrameFlowFiles\FrameFlowWork\test01" --revision 3
+.\.venv\Scripts\python.exe -m ridecut export "..\FrameFlowFiles\FrameFlowWork\test01" --output "..\FrameFlowFiles\FrameFlowWork\test01\exports\成片.mp4" --fps 60
+```
+
+- **数据库四表**：`roots / assets / windows / progress` + `meta` 版本管理；旧五表库首次打开自动备份到 `runs/migrations/` 并迁移，失败自动恢复。支持多素材根目录、同名文件、移动硬盘重定位与单素材缓存失效。
+- **三段式模板**：`templates/club.json` 声明开场 / 主段 / 收尾；离线规则按画面特征与时间分布编排，不伪造语义识别，结果可复现、不重复填充、素材不足时缩短。
+- **规格**：分析采样 320×180@2fps、审片串片与粗剪预览 1280×720@30、正式成片默认 1920×1080@60；支持横竖屏、30/60fps、原声/静音、CPU 默认与 GPU 失败回退。正式导出回到原片，未变化镜头复用 `cache/parts` 片段缓存，禁止覆盖已有成片，输出 `*_map.json` 与 `exports/export_report.json`。
+- **草稿**：`draft.json` schema=2，每个镜头有稳定 `clip_id`、绝对整数微秒范围、`locked` 与 `origin`；`drafts/rNNN.json` 存版本快照，`drafts/history.json` 存撤销/重做历史。所有 `edit` 必须带 `--revision`，过期返回 `STALE_REVISION`（退出码 5）。
+- **退出码**：0 成功 / 2 参数或计划无效 / 3 部分素材失败 / 4 依赖或原片缺失 / 5 编辑版本冲突 / 6 渲染失败。
+- **统计**：`analysis_report.json` 区分 `ingest_elapsed_s / analysis_elapsed_s / selection_elapsed_s / render_elapsed_s / total_elapsed_s`，未发生阶段为 null；`config_hash` 只哈希分析与评分配置，改导出规格不会触发重新分析。候选不变时审片串片按 `selects_map.json` 签名复用；粗剪预览按镜头内容签名复用，并同步生成规范命名的 `previews/rough.mp4` 与 `rough_map.json`。
+
+## 实测性能参考（合成素材，非真实摩旅验收）
+
+样本为 65 秒合成素材（2×1080P60 + 1×4K60 H265，Windows + FFmpeg 7.1.1，CPU libx264，目标粗剪时长 30s，实际按可用精选输出 8s）：
+
+| 阶段 | 首次运行 | 缓存重跑 / 局部修改 |
+|---|---|---|
+| 索引（ingest） | 0.37s | 计入缓存重跑总耗时 |
+| 画面分析 | 3.08s | 0.00s（复用 3/3 素材） |
+| 精选串片渲染 | 2.44s | 0.00s（复用审片串片缓存） |
+| 三段式编排 + 粗剪预览 | 3.10s | 0.01s（复用预览缓存） |
+| 完整 `run` 墙钟耗时 | **9.78s** | **0.77s** |
+| 1080P60 正式导出（回到原片） | **4.60s**（复用 0 段） | 裁剪首镜后 **2.27s**（复用 2/3 片段） |
+
+进程峰值工作集（Python 编排进程，不含 FFmpeg 子进程）约 **55 MB**；工作目录 32.18 MB（含导出成片），其中片段缓存 11.72 MB。以上为合成样本参考值，真实摩旅素材的召回率与人工节时指标见 `docs/FrameFlow-phase-1.md` 试点验收表，均标记为待验证。
+
+## 常见故障排查
+
+| 现象 | 处理方式 |
+|---|---|
+| 提示未找到 FFmpeg / ffprobe（退出码 4） | 安装 FFmpeg 并加入 PATH；或在 `config.json` 的 `tools` 配 `ffmpeg`/`ffprobe` 绝对路径，或设 `RIDECUT_FFMPEG`/`RIDECUT_FFPROBE`；点“环境自检”确认版本 |
+| 退出码 5 `STALE_REVISION` | 草稿已被其他操作更新，重新打开“草稿审片”获取最新 `revision` 后再编辑 |
+| 退出码 3 部分素材失败 | 在 `analysis_report.json` 与 `review.csv` 查看损坏/离线文件；修复后重新运行（其余素材走缓存） |
+| 退出码 6 渲染失败 | 检查磁盘空间、原片编码与输出路径权限；使用 GPU 失败会自动回退 CPU |
+| 工作目录报错 | 工作目录必须位于素材目录之外；不要手工删除 `catalog.sqlite` 中的行，离线盘用“项目管理 → 重新定位素材” |
 
 ## Mac 安装
 ```

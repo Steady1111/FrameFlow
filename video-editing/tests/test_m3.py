@@ -144,9 +144,29 @@ class M3Tests(unittest.TestCase):
                            (str(self.base / '不存在的盘'), rid))
         from ridecut.draft import clips_to_shots
         with closing(open_catalog(self.work)) as db:
-            with self.assertRaises(FrameFlowError):
+            with self.assertRaises(FrameFlowError) as ctx:
                 clips_to_shots(self.draft, {m['asset_id']: m for m in get_media(db)},
                                {r[0]: Path(r[1]) for r in db.execute('SELECT root_id,path FROM roots')})
+            self.assertEqual(ctx.exception.code, 4)
+        import sys
+        out = self.base / '离线导出.mp4'
+        proc = subprocess.run([sys.executable, '-m', 'ridecut', 'export', str(self.work),
+                               '--output', str(out)], capture_output=True, text=True)
+        self.assertEqual(proc.returncode, 4, proc.stderr)
+
+    def test_cli_exit_codes_for_stale_revision(self):
+        import sys
+        rev = self.draft['revision']
+        cid = self.draft['clips'][0]['clip_id']
+        ok = subprocess.run([sys.executable, '-m', 'ridecut', 'edit', str(self.work),
+                             '--revision', str(rev), 'lock', '--clip', cid],
+                            capture_output=True, text=True)
+        self.assertEqual(ok.returncode, 0, ok.stderr)
+        stale = subprocess.run([sys.executable, '-m', 'ridecut', 'edit', str(self.work),
+                                '--revision', str(rev), 'lock', '--clip', cid],
+                               capture_output=True, text=True)
+        self.assertEqual(stale.returncode, EXIT_STALE, stale.stderr)
+        self.assertIn('STALE_REVISION', stale.stderr)
 
 
 if __name__ == '__main__':

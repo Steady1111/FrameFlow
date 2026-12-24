@@ -74,6 +74,9 @@ class M2Tests(unittest.TestCase):
         self.assertTrue((self.work / 'rough_report.json').is_file())
         self.assertGreater(result['report']['duration_s'], 0)
         self.assertEqual(result['report']['sections'], draft['sections'])
+        again = run_rough(self.work, target_seconds=12)
+        self.assertEqual(again['report']['preview'], result['report']['preview'])
+        self.assertTrue((self.work / 'previews' / 'rough.mp4').is_file())
 
     def test_zero_candidates_keeps_existing_draft(self):
         run_rough(self.work, target_seconds=12)

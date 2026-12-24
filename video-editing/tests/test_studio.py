@@ -105,6 +105,7 @@ class StudioWorkflowTests(unittest.TestCase):
 
     def test_controls_include_new_features(self):
         page = (WEB / 'index.html').read_text(encoding='utf8')
-        for name in ('oneClick', 'draftBox', 'envCheck', 'targetSeconds',
+        for name in ('oneClick', 'oneClickModal', 'draftBox', 'envCheck', 'targetSeconds',
+                     'openProjectBox', 'projectBox', 'projOpen', 'projAddRoot', 'rootRelocate',
                      'draftUndo', 'draftRedo', 'draftFind', 'draftExport'):
             self.assertIn(f'id="{name}"', page)

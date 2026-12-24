@@ -129,7 +129,7 @@ def main():
             counts = ingest(args.source, args.work, args.resume)
             print(json.dumps(counts))
             if counts['failed']:
-                parser.exit(EXIT_PARTIAL, '部分素材探测失败，详见 catalog.sqlite 的 media.error\n')
+                parser.exit(EXIT_PARTIAL, '部分素材探测失败，详见 catalog.sqlite 的 assets.error\n')
         elif args.cmd == 'selects':
             result = run_selects(args.work, config_path=args.config,
                                  force=args.force, verbose=args.verbose)

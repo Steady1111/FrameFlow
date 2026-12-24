@@ -152,7 +152,8 @@ def clips_to_shots(draft: dict, assets_by_id: dict[str, dict], roots_map: dict):
             raise InvalidInputError(f'素材根目录缺失：{asset["root_id"]}')
         source = base / asset['relpath']
         if not source.is_file():
-            raise InvalidInputError(f'原片缺失或离线：{source}')
+            from .common import DependencyError
+            raise DependencyError(f'原片缺失或离线：{source}')
         shots.append(Shot(asset_id=aid, relpath=asset['relpath'], source=source,
                           in_us=c['in_us'], out_us=c['out_us'],
                           clip_id=c['clip_id'], reason=c.get('reason', '')))

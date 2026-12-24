@@ -271,8 +271,15 @@ const tc=us=>{const s=Math.max(0,us)/1e6;return time(s)+'.'+String(Math.floor(s%
 async function loadDraft(work){
   const r=await api('draft',{work},'正在读取草稿');
   draftState={draft:r.draft,items:r.items||[],work,pos:-1};
+  localStorage.setItem('ff.work',work);
+  recordRecent(work);
   renderDraft();
 }
+document.getElementById('openDraft').addEventListener('click',()=>{
+  const w=workDir()||localStorage.getItem('ff.work')||'';
+  if(w){if(!workDir())$('work').value=w;loadDraft(w).catch(()=>{});}
+});
+if(!$('work').value) $('work').value=localStorage.getItem('ff.work')||'';
 function renderDraft(){
   const d=draftState.draft,box=$('draftTrack');box.replaceChildren();
   $('draftInfo').textContent=d?('草稿修订 r'+d.revision+' · '+d.clips.length+' 段 · '+
@@ -288,7 +295,7 @@ function renderDraft(){
     b.textContent=(c.clip_id||('c'+(i+1)))+' '+(item.relpath||c.asset_id).split(/[\\/]/).pop()+
       (c.locked?' 🔒':'')+' · '+(c.section||'');
     b.title=(c.reason||'')+' · 原片 '+tc(c.in_us)+' - '+tc(c.out_us);
-    b.onclick=()=>{draftState.pos=i;renderDraft();show(item.source,'草稿镜头 '+c.clip_id+' · '+tc(c.in_us))};
+    b.onclick=()=>{draftState.pos=i;renderDraft();if(item.url)show(item.url,'草稿镜头 '+c.clip_id+' · '+tc(c.in_us));else notify('原片缺失或离线：'+(item.relpath||c.asset_id))};
     box.append(b);
   });
   if(draftState.pos<0)return;
@@ -303,7 +310,7 @@ async function draftOp(op,extra={}){
   draftState.pos=Math.min(draftState.pos,draftState.draft.clips.length-1);
   await loadDraft(draftState.work);notify('已保存修订 r'+r.revision);
 }
-action('oneClick',async()=>{
+async function runOneClick(){
   const work=workDir(),src=$('source').value.trim();
   if(!work)throw Error('请填写工作目录（必须位于素材目录之外）');
   if(src){
@@ -315,14 +322,18 @@ action('oneClick',async()=>{
   const r=await api('rough',{work,target_seconds:Number($('targetSeconds').value)||600},
     '正在编排三段式粗剪 → 生成预览');
   await loadDraft(work);
+  if($('importer').open)$('importer').close();
   $('draftBox').showModal();
   if(r.preview)show(r.preview,'自动粗剪预览 · '+r.report.duration_s+' 秒');
   notify('一键粗剪完成：'+r.report.clips+' 段 / '+r.report.duration_s+' 秒 · 耗时 '+r.report.elapsed_s+' 秒');
-});
-action('envCheck',async()=>{
+}
+action('oneClick',runOneClick);
+action('oneClickModal',runOneClick);
+async function runEnvCheck(){
   const r=await api('env',{},'正在检查运行环境');
   $('envInfo').textContent=JSON.stringify(r,null,2);$('envBox').showModal();
-});
+}
+action('envCheck',runEnvCheck);
 action('draftUndo',async()=>{
   const r=await api('undo',{work:draftState.work,revision:draftState.draft.revision},'正在撤销');
   await loadDraft(draftState.work);notify('已撤销至修订 r'+r.revision);
@@ -373,9 +384,71 @@ action('draftFind',async()=>{
   }
 });
 action('draftExport',async()=>{
-  const picked=await api('choose',{kind:'out'},'请选择成片保存位置');
-  if(!picked.path)return;
-  const r=await api('export_draft',{work:draftState.work,output:picked.path,fps:60,
+  const output=$('draftOutput').value.trim() || $('output').value.trim() ||
+    (await api('choose',{kind:'out'},'请选择成片保存位置')).path;
+  if(!output)return;
+  const r=await api('export_draft',{work:draftState.work,output,fps:60,
     size:[1920,1080],audio:$('audio').value,codec:$('codec').value},'正在从原片导出 1080P60 成片');
   notify('已导出 '+r.report.output+' · 复用片段 '+r.report.reused_parts);
+});
+
+// ---------- 项目管理：最近项目、多根目录与移动硬盘重定位 ----------
+function recentList(){
+  try{return JSON.parse(localStorage.getItem('ff.recentWorks')||'[]')}catch{return[]}
+}
+function recordRecent(work){
+  if(!work)return;
+  const list=[work,...recentList().filter(w=>w!==work)].slice(0,8);
+  localStorage.setItem('ff.recentWorks',JSON.stringify(list));
+}
+async function refreshRoots(work){
+  const box=$('rootList'),sel=$('relocateRootId');box.replaceChildren();
+  const r=await api('roots',{work},'正在读取素材根目录');
+  sel.value='';
+  if(!r.roots.length){const p=document.createElement('p');p.textContent='尚未登记素材根目录';box.append(p);return}
+  r.roots.forEach((root,idx)=>{
+    const row=document.createElement('div');row.className='bar';
+    const b=document.createElement('button');b.textContent=root.root_id.slice(0,8)+' · '+root.path;
+    b.onclick=()=>{sel.value=root.root_id;$('rootNewPath').value=root.path};
+    row.append(b);box.append(row);
+  });
+  sel.value=r.roots[0].root_id;
+  $('rootNewPath').value=r.roots[0].path;
+}
+function renderRecent(){
+  const box=$('recentWorks');box.replaceChildren();
+  const list=recentList();
+  if(!list.length){box.textContent='暂无最近项目';return}
+  list.forEach(w=>{
+    const b=document.createElement('button');b.textContent=w;b.style.marginRight='6px';
+    b.onclick=()=>{$('projWork').value=w;openProject(w)};box.append(b);
+  });
+}
+async function openProject(work){
+  work=String(work||'').trim();
+  if(!work)throw Error('请填写工作目录');
+  if(workDir()!==work)$('work').value=work;
+  $('projWork').value=work;
+  await loadDraft(work);
+  recordRecent(work);renderRecent();
+  await refreshRoots(work);
+  notify(draftState.draft?'已打开项目，恢复草稿修订 r'+draftState.draft.revision:'已打开工作目录（尚未生成草稿）');
+}
+document.getElementById('openProjectBox').addEventListener('click',()=>{
+  $('projWork').value=workDir();renderRecent();
+  if(workDir())refreshRoots(workDir()).catch(()=>{});
+});
+action('projOpen',()=>openProject($('projWork').value));
+action('projEnv',async()=>{await runEnvCheck()});
+action('projAddRoot',async()=>{
+  const work=workDir()||$('projWork').value.trim(),src=$('projRootPath').value.trim();
+  if(!work||!src)throw Error('请先打开项目并填写要添加的素材目录');
+  await api('ingest',{source:src,work,resume:true},'正在索引新增的素材目录');
+  await refreshRoots(work);notify('已添加素材目录');
+});
+action('rootRelocate',async()=>{
+  const work=workDir(),rid=$('relocateRootId').value,np=$('rootNewPath').value.trim();
+  if(!rid)throw Error('请先选择要重定位的根目录');
+  await api('relocate',{work,root_id:rid,path:np},'正在重定位素材根目录');
+  await refreshRoots(work);notify('素材根目录已重定位，asset_id 保持不变');
 });
