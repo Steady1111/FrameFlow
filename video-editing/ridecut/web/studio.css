@@ -41,3 +41,8 @@ header{justify-content:flex-start}header #save{max-width:none}#caption{max-width
 #filter{padding:5px;margin-top:0}
 #cards{min-height:96px}
 .bottom{flex-wrap:wrap}
+
+#draftTrack{display:flex;gap:8px;align-items:stretch;overflow-x:auto;margin:10px 0;padding:8px;border:1px dashed #3c4148;border-radius:9px;min-height:76px}
+#draftTrack .thumb{flex:0 0 176px;width:176px;aspect-ratio:auto;min-height:60px;padding:9px 10px;text-align:left;font-size:12px;line-height:1.5;white-space:normal;word-break:break-all;background:#17191e}
+#draftTrack .thumb.selected{border-color:var(--lime);box-shadow:0 0 0 1px var(--lime)}
+#draftTrack:empty:before{content:'暂无草稿镜头，请先点击「一键生成粗剪」';color:#979da7;font-size:12px;align-self:center}

@@ -168,9 +168,24 @@ def run_smoke(p, http, base):
     done()
     click('draftRedo')
     done()
+    # 左侧候选已同步且带草稿替换/插入按钮
+    p.keyboard.press('Escape')
+    assert p.locator('#cards .card').count() > 0
+    p.click('#openDraft')
+    p.locator('#draftTrack button').first.click()
     click('draftFind')
     done()
     assert '附近补找' in p.inner_text('#findList')
+    # 草稿序列拖拽排序走同一 move 接口
+    rev_before = p.inner_text('#draftInfo')
+    p.locator('#draftTrack button').nth(1).drag_to(p.locator('#draftTrack button').nth(0))
+    done()
+    assert p.inner_text('#draftInfo') != rev_before
+    p.locator('#draftTrack button').first.click()
+    rev_before = p.inner_text('#draftInfo')
+    p.locator('#findList .bar button.lime').first.click()
+    done()
+    assert p.inner_text('#draftInfo') != rev_before
 
     # 项目管理：最近项目与素材根目录列表
     p.keyboard.press('Escape')
@@ -189,6 +204,10 @@ def run_smoke(p, http, base):
     p.click('#openDraft')
     poll('document.querySelector("#draftInfo").textContent.includes("草稿修订")')
     assert p.inner_text('#draftInfo') == info_before
+    if os.getenv('SCREENSHOT_DRAFT'):
+        p.screenshot(path=os.environ['SCREENSHOT_DRAFT'])
+    p.select_option('#draftSize', '1920×1080')
+    p.select_option('#draftFps', '60')
     fill('draftOutput', root / '草稿成片60.mp4')
     click('draftExport')
     done()

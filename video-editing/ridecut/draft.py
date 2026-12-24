@@ -110,7 +110,8 @@ def apply_edit(draft: dict, operation: str, *, expected_revision: int | None = N
         clips[idx] = {'clip_id': cid, 'asset_id': params['asset_id'],
                       'relpath': params.get('relpath', old.get('relpath', '')),
                       'in_us': start, 'out_us': end, 'locked': True,
-                      'origin': 'manual', 'reason': params.get('reason', '手动替换')}
+                      'origin': 'manual', 'section': old.get('section', ''),
+                      'reason': params.get('reason', '手动替换')}
     elif operation == 'insert':
         anchor = params.get('after') or params.get('before')
         check_id(params.get('asset_id'), 'asset_id')

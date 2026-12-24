@@ -6,7 +6,8 @@
 
 - Python 3.10+（Windows 优先，兼容 macOS/Linux）、FFmpeg / ffprobe 7.1+、NumPy、Pillow、SQLite（标准库）、HTML/CSS/原生 JS。
 - 浏览器回归开发依赖 `playwright`（`requirements-dev.txt`），不参与日常运行。
-- 不硬编码任何本机工具路径：工具发现顺序为 `RIDECUT_FFMPEG` / `RIDECUT_FFPROBE` 环境变量 → 工作目录 `config.json` 的 `tools` 字段 → PATH。
+- 不硬编码任何本机工具路径：工具发现顺序为工作目录 `config.json` 的 `tools` 字段 → `RIDECUT_FFMPEG` / `RIDECUT_FFPROBE` 环境变量 → 用户级配置 `~/.frameflow/tools.json`（可用 `RIDECUT_TOOLS_CONFIG` 改位置，供测试隔离）→ PATH → 项目相对目录。
+- `Start-FrameFlow.cmd` 不因缺少 PATH 中的 FFmpeg 而退出；页面启动若未检测到工具会自动弹出「环境自检」，用户可直接用系统文件选择器指定 `ffmpeg` / `ffprobe` 并通过 `set_tools` 接口校验保存、立即生效。
 - `python -m ridecut env` 与 `ridecut.studio` 启动、工作台「环境自检」均返回实际可执行文件路径、版本、可用编码器（`libx264/libx265/h264_nvenc`）与缺失提示。
 
 ## 2. 视频规格

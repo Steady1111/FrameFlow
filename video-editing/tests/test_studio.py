@@ -107,5 +107,42 @@ class StudioWorkflowTests(unittest.TestCase):
         page = (WEB / 'index.html').read_text(encoding='utf8')
         for name in ('oneClick', 'oneClickModal', 'draftBox', 'envCheck', 'targetSeconds',
                      'openProjectBox', 'projectBox', 'projOpen', 'projAddRoot', 'rootRelocate',
-                     'draftUndo', 'draftRedo', 'draftFind', 'draftExport'):
+                     'draftUndo', 'draftRedo', 'draftFind', 'draftExport',
+                     'draftSize', 'draftFps', 'draftAudio', 'draftCodec',
+                     'cfgFfmpeg', 'cfgFfprobe', 'saveTools', 'roughTemplate'):
             self.assertIn(f'id="{name}"', page)
+        launcher = (WEB.parent.parent / 'Start-FrameFlow.cmd').read_text(encoding='utf8')
+        self.assertNotIn('where ffmpeg', launcher)
+        self.assertIn('-m ridecut.studio', launcher)
+
+    def test_set_tools_and_profile_override(self):
+        import os
+        from unittest import mock
+        from ridecut.ffenv import environment_report
+        with mock.patch.dict(os.environ, {
+                'RIDECUT_TOOLS_CONFIG': str(self.base / 'tools.json')}):
+            from ridecut.ffenv import _candidate
+            real_ff = _candidate('ffmpeg')
+            real_probe = _candidate('ffprobe')
+            if not real_ff or not real_probe:
+                self.skipTest('缺少 FFmpeg')
+            with self.assertRaises(Exception):
+                self.app.execute('set_tools', {'ffmpeg': str(self.base / 'none.exe'),
+                                              'ffprobe': real_probe})
+            saved = self.app.execute('set_tools', {'ffmpeg': real_ff, 'ffprobe': real_probe})
+            self.assertTrue(saved['ok'])
+            self.assertTrue((self.base / 'tools.json').is_file())
+            self.assertTrue(environment_report()['ok'])
+
+        from ridecut.catalog import ingest
+        from ridecut.pipeline import run_selects
+        ingest(self.raw, self.work)
+        run_selects(self.work)
+        rough = self.app.execute('rough', {'work': str(self.work), 'target_seconds': 12,
+                                          'size': [1920, 1080], 'fps': 30})
+        self.assertEqual(rough['draft']['profile']['fps_num'], 30)
+        self.assertEqual(rough['report']['saved_as'], 'draft')
+        again = self.app.execute('rough', {'work': str(self.work), 'target_seconds': 12})
+        self.assertEqual(again['report']['saved_as'], 'candidate')
+        loaded = self.app.execute('draft', {'work': str(self.work)})['draft']
+        self.assertEqual(loaded['revision'], rough['draft']['revision'])

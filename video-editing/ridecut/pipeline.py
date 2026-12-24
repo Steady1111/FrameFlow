@@ -9,7 +9,7 @@ from pathlib import Path
 from . import catalog, draft_store, planner, select
 from .common import InvalidInputError, setup_logging
 from .config import load_config
-from .contracts import write_json_atomic
+from .contracts import validate_profile, write_json_atomic
 from .draft import clips_to_shots
 from .ffenv import apply as apply_env, require_dependencies
 from .recommenders import recommend
@@ -49,7 +49,8 @@ def run_selects(work: Path, config_path: Path | None = None,
 def run_rough(work: Path, config_path: Path | None = None,
               target_seconds: float | None = None,
               template_path: Path | None = None,
-              engine=None, preview: bool = True, verbose: bool = False) -> dict:
+              engine=None, preview: bool = True, verbose: bool = False,
+              profile: dict | None = None) -> dict:
     """M2 阶段：三段式自动编排，保存版本化草稿并生成粗剪预览。"""
     setup_logging(work, verbose)
     env = apply_env(load_config(work, config_path), work)
@@ -71,15 +72,20 @@ def run_rough(work: Path, config_path: Path | None = None,
                                target_seconds=target_seconds, project_id=project_id)
     if not draft['clips']:
         raise InvalidInputError('无有效候选镜头，已保留已有草稿')
+    if profile:
+        merged_prof = {**draft['profile'], **profile}
+        draft['profile'] = validate_profile(merged_prof)
     existing = draft_store.load_draft(work)
+    saved_as, candidate_path = 'draft', ''
     if existing is None:
         draft_store.save_draft(work, draft)
         draft_store.record_change(work, None, draft)
     else:
         # 不覆盖用户已有草稿，保存为独立候选稿
-        candidate = Path(work) / 'drafts' / f'candidate-{int(time.time())}.json'
+        candidate = Path(work) / 'drafts' / f'candidate-{int(time.time() * 1000)}.json'
         from .contracts import write_json_atomic
         write_json_atomic(candidate, draft)
+        saved_as, candidate_path = 'candidate', str(candidate)
         LOG.info('已有草稿，自动编排结果另存为 %s', candidate.name)
     preview_map = None
     preview_path = None
@@ -130,6 +136,8 @@ def run_rough(work: Path, config_path: Path | None = None,
         'revision': draft['revision'],
         'elapsed_s': elapsed,
         'preview': str(preview_path or ''),
+        'saved_as': saved_as,
+        'candidate_path': candidate_path,
     }
     from .contracts import write_json_atomic
     write_json_atomic(Path(work) / 'rough_report.json', report)

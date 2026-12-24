@@ -75,7 +75,11 @@ class Project:
         review = work / 'review' / 'r001'
         folder = work / ('edit-' + secrets.token_hex(5))
         folder.mkdir()
-        root = project_root(work)
+        from .catalog import get_media, get_roots_map, open_catalog
+        with closing(open_catalog(work)) as db:
+            root = project_root(work)
+            roots_map = get_roots_map(db)
+            assets_by_id = {m['asset_id']: m for m in get_media(db)}
         index, meta = {}, {}
         with (review / 'review.csv').open(encoding='utf-8-sig', newline='') as f:
             for row in csv.DictReader(f):
@@ -83,11 +87,15 @@ class Project:
                 if end <= start or row['status'] == 'failed':
                     continue
                 key = str(len(index)+1)
-                file = (root / row['relpath']).resolve()
-                if not file.is_relative_to(root):
+                asset = assets_by_id.get(row.get('asset_id'), {})
+                base = roots_map.get(asset.get('root_id'), root)
+                file = (base / row['relpath']).resolve()
+                if not file.is_relative_to(base.resolve()):
                     raise ValueError('原片路径超出素材目录')
                 index[key] = [str(file), start / 1e6, (end-start) / 1e6]
                 meta[key] = {k: row[k] for k in ('status', 'reason', 'relpath', 'score')}
+                meta[key].update(asset_id=row.get('asset_id', ''),
+                                 start_us=start, end_us=end)
         (folder / 'index.json').write_text(json.dumps(index), encoding='utf8')
         (folder / 'review.json').write_text(json.dumps(meta), encoding='utf8')
         return dict(self.open(folder, False), report=result['report'],
@@ -123,7 +131,9 @@ class Project:
                               row=i % 6, board=boards.get(f'board_{i//6+1:04}')))
             if k in meta:
                 item = items[-1]
-                item.update({key:meta[k][key] for key in ('status','reason','relpath','score')})
+                item.update({key:meta[k][key] for key in
+                             ('status','reason','relpath','score','asset_id','start_us','end_us')
+                             if key in meta[k]})
                 digest = hashlib.sha256(str((folder,k,source,start,length)).encode()).hexdigest()
                 self.thumbs[digest] = (folder, source, start + length/2)
                 item['thumb'] = 'thumbnail/' + digest
@@ -135,9 +145,11 @@ class Project:
 
     def execute(self, cmd, data):
         from .__main__ import brief
-        from .ffenv import apply as apply_env, environment_report
+        from .ffenv import apply as apply_env, environment_report, save_tools
         if cmd == 'env':
             return environment_report()
+        if cmd == 'set_tools':
+            return save_tools(data.get('ffmpeg'), data.get('ffprobe'))
         apply_env()
         if cmd == 'roots':
             from .catalog import list_roots, open_catalog
@@ -149,9 +161,15 @@ class Project:
                 return relocate_root(db, data['root_id'], path(data['path']))
         if cmd == 'rough':
             from .pipeline import run_rough
+            prof = {}
+            if data.get('size'):
+                prof['size'] = [int(x) for x in data['size']]
+            if data.get('fps'):
+                prof['fps_num'], prof['fps_den'] = int(data['fps']), 1
             result = run_rough(path(data['work']),
                                target_seconds=data.get('target_seconds'),
-                               template_path=path(data['template']) if data.get('template') else None)
+                               template_path=path(data['template']) if data.get('template') else None,
+                               profile=prof or None)
             preview = result['report'].get('preview')
             return dict(draft=result['draft'], report=result['report'],
                         preview=self.expose(Path(preview)) if preview and Path(preview).is_file() else None)

@@ -11,9 +11,49 @@ from .common import DependencyError
 CONFIG_FILE = 'config.json'
 
 
+def user_tools_path() -> Path:
+    """用户级工具路径配置（位于用户目录，不进入代码仓库）。"""
+    return Path(os.getenv('RIDECUT_TOOLS_CONFIG') or (Path.home() / '.frameflow' / 'tools.json'))
+
+
+def _read_user_tools() -> dict:
+    import json
+    p = user_tools_path()
+    if not p.is_file():
+        return {}
+    try:
+        data = json.loads(p.read_text(encoding='utf-8-sig'))
+        return data.get('tools', {}) if isinstance(data, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def save_tools(ffmpeg: str, ffprobe: str) -> dict:
+    """保存用户通过界面选择的 ffmpeg / ffprobe 可执行文件路径并立即生效。"""
+    import json
+    resolved = {}
+    for name, raw in (('ffmpeg', ffmpeg), ('ffprobe', ffprobe)):
+        if not raw:
+            raise DependencyError(f'请选择 {name} 可执行文件')
+        p = Path(raw).expanduser().resolve()
+        if not p.is_file():
+            raise DependencyError(f'{name} 文件不存在：{raw}')
+        ver = _version(str(p))
+        if not ver.lower().startswith(name):
+            raise DependencyError(f'所选文件不是 {name}：{p}')
+        resolved[name] = str(p)
+    path = user_tools_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix('.tmp')
+    tmp.write_text(json.dumps({'tools': resolved}, ensure_ascii=False, indent=2), encoding='utf-8')
+    os.replace(tmp, path)
+    return apply()
+
+
 def _candidate(name: str, config: dict | None = None, work: Path | None = None) -> str | None:
     cfg = (config or {}).get('tools', {})
-    explicit = cfg.get(name) or os.getenv('RIDECUT_' + name.upper())
+    user_cfg = _read_user_tools()
+    explicit = cfg.get(name) or os.getenv('RIDECUT_' + name.upper()) or user_cfg.get(name)
     if explicit:
         p = Path(explicit).expanduser()
         if p.is_file():
