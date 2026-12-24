@@ -41,3 +41,70 @@ class StudioTests(unittest.TestCase):
         page = (WEB / 'index.html').read_text(encoding='utf8')
         for name in ('ingest', 'scan', 'reference', 'brief', 'selects', 'render', 'check'):
             self.assertIn(f'id="{name}"', page)
+
+
+class StudioWorkflowTests(unittest.TestCase):
+    def setUp(self):
+        from ridecut.common import close_logging
+        close_logging()
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(lambda: (close_logging(), tmp.cleanup()))
+        self.base = Path(tmp.name)
+        self.raw = self.base / 'raw'
+        self.work = self.base / 'work'
+        self.app = Project()
+        from tests.test_m1b import make_clip
+        self.raw.mkdir()
+        make_clip(self.raw / 'A.MP4', source='testsrc2', duration=6)
+        make_clip(self.raw / 'B.MP4', source='smptebars', duration=6)
+
+    def test_env_roots_and_relocate(self):
+        env = self.app.execute('env', {})
+        self.assertTrue(env['ok'])
+        self.assertIn('ffmpeg', env)
+        from ridecut.catalog import ingest
+        ingest(self.raw, self.work)
+        roots = self.app.execute('roots', {'work': str(self.work)})['roots']
+        self.assertEqual(len(roots), 1)
+        moved = self.raw.rename(self.base / '移动盘')
+        res = self.app.execute('relocate', {'work': str(self.work),
+                                            'root_id': roots[0]['root_id'],
+                                            'path': str(moved)})
+        self.assertEqual(res['path'], str(moved.resolve()))
+
+    def test_rough_edit_undo_quickfind_and_export(self):
+        from ridecut.pipeline import run_selects
+        from ridecut.catalog import ingest
+        ingest(self.raw, self.work)
+        run_selects(self.work)
+        env = self.app.execute('env', {})
+        if not env['ok']:
+            self.skipTest('缺少 FFmpeg')
+        rough = self.app.execute('rough', {'work': str(self.work), 'target_seconds': 12})
+        self.assertTrue(rough['draft']['clips'])
+        self.assertTrue(rough['preview'])
+        data = self.app.execute('draft', {'work': str(self.work)})
+        self.assertEqual(data['draft']['revision'], rough['draft']['revision'])
+        self.assertEqual(len(data['items']), len(rough['draft']['clips']))
+        cid = rough['draft']['clips'][0]['clip_id']
+        edited = self.app.execute('edit', {'work': str(self.work),
+                                           'revision': rough['draft']['revision'],
+                                           'operation': 'lock', 'clip_id': cid})
+        self.assertEqual(edited['revision'], rough['draft']['revision'] + 1)
+        undone = self.app.execute('undo', {'work': str(self.work),
+                                           'revision': edited['revision']})
+        self.assertEqual(undone['revision'], edited['revision'] + 1)
+        found = self.app.execute('quickfind', {'work': str(self.work), 'at_us': 0})
+        self.assertIsInstance(found['candidates'], list)
+        out = self.base / '工作台成片.mp4'
+        exported = self.app.execute('export_draft', {'work': str(self.work),
+                                                     'output': str(out), 'fps': 60,
+                                                     'size': [1920, 1080], 'audio': 'mute'})
+        self.assertTrue(out.is_file())
+        self.assertIn('url', exported)
+
+    def test_controls_include_new_features(self):
+        page = (WEB / 'index.html').read_text(encoding='utf8')
+        for name in ('oneClick', 'draftBox', 'envCheck', 'targetSeconds',
+                     'draftUndo', 'draftRedo', 'draftFind', 'draftExport'):
+            self.assertIn(f'id="{name}"', page)

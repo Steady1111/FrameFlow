@@ -1,6 +1,7 @@
 """Single-user, loopback-only video studio. No external web dependencies."""
 import csv
 import hashlib
+from contextlib import closing
 import json
 import re
 import secrets
@@ -138,6 +139,73 @@ class Project:
         if cmd == 'env':
             return environment_report()
         apply_env()
+        if cmd == 'roots':
+            from .catalog import list_roots, open_catalog
+            with closing(open_catalog(path(data['work']))) as db:
+                return dict(roots=list_roots(db))
+        if cmd == 'relocate':
+            from .catalog import open_catalog, relocate_root
+            with closing(open_catalog(path(data['work']))) as db:
+                return relocate_root(db, data['root_id'], path(data['path']))
+        if cmd == 'rough':
+            from .pipeline import run_rough
+            result = run_rough(path(data['work']),
+                               target_seconds=data.get('target_seconds'),
+                               template_path=path(data['template']) if data.get('template') else None)
+            preview = result['report'].get('preview')
+            return dict(draft=result['draft'], report=result['report'],
+                        preview=self.expose(Path(preview)) if preview and Path(preview).is_file() else None)
+        if cmd == 'draft':
+            from .catalog import get_media, get_roots_map, open_catalog
+            from .draft_store import load_draft
+            work = path(data['work'])
+            draft = load_draft(work)
+            if draft is None:
+                return dict(draft=None, items=[])
+            with closing(open_catalog(work)) as db:
+                assets = {m['asset_id']: m for m in get_media(db)}
+                roots = get_roots_map(db)
+            items = []
+            for c in draft['clips']:
+                a = assets.get(c['asset_id'], {})
+                base = roots.get(a.get('root_id'))
+                items.append(dict(clip_id=c['clip_id'], asset_id=c['asset_id'],
+                                  relpath=a.get('relpath', ''),
+                                  source=str(base / a['relpath']) if base else '',
+                                  in_us=c['in_us'], out_us=c['out_us'],
+                                  locked=c['locked'], section=c.get('section', ''),
+                                  reason=c.get('reason', '')))
+            return dict(draft=draft, items=items)
+        if cmd == 'edit':
+            from .draft import apply_edit
+            from .draft_store import load_draft, record_change, save_draft
+            work = path(data['work'])
+            current = load_draft(work)
+            if current is None:
+                raise ValueError('未找到草稿，请先一键生成粗剪')
+            params = {k: v for k, v in data.items()
+                      if k not in ('work', 'revision', 'operation', 'folder')}
+            updated = apply_edit(current, data['operation'],
+                                 expected_revision=data.get('revision'), **params)
+            record_change(work, current, updated)
+            save_draft(work, updated)
+            return dict(draft=updated, revision=updated['revision'])
+        if cmd in ('undo', 'redo'):
+            from .draft_store import redo as do_redo, undo as do_undo
+            updated = (do_undo if cmd == 'undo' else do_redo)(
+                path(data['work']), data.get('revision'))
+            return dict(draft=updated, revision=updated['revision'])
+        if cmd == 'quickfind':
+            from .quickfind import nearby_candidates
+            return nearby_candidates(path(data['work']), int(data.get('at_us', 0)))
+        if cmd == 'export_draft':
+            from .pipeline import run_export
+            result = run_export(path(data['work']), path(data['output']),
+                                fps=data.get('fps'), size=data.get('size'),
+                                audio_mode=data.get('audio', 'keep'),
+                                vcodec=data.get('codec', 'auto'))
+            return dict(report=result['report'],
+                        url=self.expose(Path(result['report']['output'])))
         if cmd == 'selects':
             return self.selects(data)
         if cmd == 'choose':

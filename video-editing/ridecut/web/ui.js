@@ -263,3 +263,119 @@ action('render',async()=>{
 $('folder').value=localStorage.getItem('lastFolder')||'';
 $('restore').open=!!$('folder').value;
 cards();draw();
+
+// ---------- M2/M3 草稿工作流：一键粗剪、版本化编辑、补找与正式导出 ----------
+let draftState={draft:null,items:[],work:'',pos:-1};
+const workDir=()=>$('work').value.trim();
+const tc=us=>{const s=Math.max(0,us)/1e6;return time(s)+'.'+String(Math.floor(s%1*1000)).padStart(3,'0')};
+async function loadDraft(work){
+  const r=await api('draft',{work},'正在读取草稿');
+  draftState={draft:r.draft,items:r.items||[],work,pos:-1};
+  renderDraft();
+}
+function renderDraft(){
+  const d=draftState.draft,box=$('draftTrack');box.replaceChildren();
+  $('draftInfo').textContent=d?('草稿修订 r'+d.revision+' · '+d.clips.length+' 段 · '+
+    (d.clips.reduce((s,c)=>s+c.out_us-c.in_us,0)/1e6).toFixed(2)+' 秒 · '+d.profile.size.join('×')+
+    ' @'+d.profile.fps_num+'fps'):'尚未生成草稿，请先点击「一键生成粗剪」。';
+  $('draftUndo').disabled=!d;$('draftRedo').disabled=!d;
+  $('draftExport').disabled=!d;$('draftFind').disabled=!d;$('draftSave').disabled=!d;
+  $('draftEditor').hidden=draftState.pos<0;
+  if(!d)return;
+  d.clips.forEach((c,i)=>{
+    const b=document.createElement('button');b.className='thumb'+(draftState.pos===i?' selected':'');
+    const item=draftState.items[i]||{};
+    b.textContent=(c.clip_id||('c'+(i+1)))+' '+(item.relpath||c.asset_id).split(/[\\/]/).pop()+
+      (c.locked?' 🔒':'')+' · '+(c.section||'');
+    b.title=(c.reason||'')+' · 原片 '+tc(c.in_us)+' - '+tc(c.out_us);
+    b.onclick=()=>{draftState.pos=i;renderDraft();show(item.source,'草稿镜头 '+c.clip_id+' · '+tc(c.in_us))};
+    box.append(b);
+  });
+  if(draftState.pos<0)return;
+  const c=d.clips[draftState.pos],item=draftState.items[draftState.pos]||{};
+  $('draftClipInfo').textContent=(c.clip_id||'')+' · '+(item.relpath||'')+' · 原片 '+tc(c.in_us)+' - '+tc(c.out_us)+' · '+(c.reason||'');
+  $('dIn').value=0;$('dOut').value=((c.out_us-c.in_us)/1e6).toFixed(3);
+  $('dIn').max=$('dOut').max=((c.out_us-c.in_us)/1e6).toFixed(3);
+}
+async function draftOp(op,extra={}){
+  if(!draftState.draft)throw Error('请先一键生成粗剪');
+  const r=await api('edit',{work:draftState.work,revision:draftState.draft.revision,operation:op,...extra},'正在保存编辑');
+  draftState.pos=Math.min(draftState.pos,draftState.draft.clips.length-1);
+  await loadDraft(draftState.work);notify('已保存修订 r'+r.revision);
+}
+action('oneClick',async()=>{
+  const work=workDir(),src=$('source').value.trim();
+  if(!work)throw Error('请填写工作目录（必须位于素材目录之外）');
+  if(src){
+    const r=await api('selects',{source:src,work,resume:$('resume').checked,
+      config:$('config').value,force:$('force').checked,verbose:$('verbose').checked},
+      '正在扫描素材 → 分析画面 → 排除重复镜头 → 生成精选串片');
+    notify('精选完成：'+r.report.selected_duration_s+' / '+r.report.total_duration_s+' 秒 · 缓存 '+r.report.cached_assets+' 个');
+  }
+  const r=await api('rough',{work,target_seconds:Number($('targetSeconds').value)||600},
+    '正在编排三段式粗剪 → 生成预览');
+  await loadDraft(work);
+  $('draftBox').showModal();
+  if(r.preview)show(r.preview,'自动粗剪预览 · '+r.report.duration_s+' 秒');
+  notify('一键粗剪完成：'+r.report.clips+' 段 / '+r.report.duration_s+' 秒 · 耗时 '+r.report.elapsed_s+' 秒');
+});
+action('envCheck',async()=>{
+  const r=await api('env',{},'正在检查运行环境');
+  $('envInfo').textContent=JSON.stringify(r,null,2);$('envBox').showModal();
+});
+action('draftUndo',async()=>{
+  const r=await api('undo',{work:draftState.work,revision:draftState.draft.revision},'正在撤销');
+  await loadDraft(draftState.work);notify('已撤销至修订 r'+r.revision);
+});
+action('draftRedo',async()=>{
+  const r=await api('redo',{work:draftState.work,revision:draftState.draft.revision},'正在重做');
+  await loadDraft(draftState.work);notify('已重做至修订 r'+r.revision);
+});
+action('draftSave',async()=>{await loadDraft(draftState.work);notify('草稿已保存于工作目录')});
+action('dTrim',async()=>{
+  const c=draftState.draft.clips[draftState.pos];
+  const start=$('dIn').valueAsNumber,end=$('dOut').valueAsNumber;
+  if(!(start>=0&&end>start))throw Error('请检查入点和出点');
+  await draftOp('trim',{clip_id:c.clip_id,in_us:Math.round(c.in_us+start*1e6),out_us:Math.round(c.in_us+end*1e6)});
+});
+action('dLeft',async()=>{
+  const d=draftState.draft,i=draftState.pos;
+  await draftOp('move',{clip_id:d.clips[i].clip_id,before:d.clips[i-1].clip_id});
+});
+action('dRight',async()=>{
+  const d=draftState.draft,i=draftState.pos;
+  await draftOp('move',{clip_id:d.clips[i].clip_id,after:d.clips[i+1].clip_id});
+});
+action('dLock',async()=>{
+  const c=draftState.draft.clips[draftState.pos];
+  await draftOp(c.locked?'unlock':'lock',{clip_id:c.clip_id});
+});
+action('dRemove',async()=>{
+  const c=draftState.draft.clips[draftState.pos];
+  await draftOp('remove',{clip_id:c.clip_id});draftState.pos=-1;renderDraft();
+});
+action('draftFind',async()=>{
+  const at=Math.round(($('video').currentTime||0)*1e6);
+  const r=await api('quickfind',{work:draftState.work,at_us:at},'正在查找附近未入选镜头');
+  const box=$('findList');box.replaceChildren();box.hidden=false;
+  const title=document.createElement('h3');title.textContent='附近补找 · '+r.total+' 个候选';
+  box.append(title);
+  if(!r.candidates.length){const p=document.createElement('p');p.textContent='附近没有可补入镜头，可扩大播放位置重试';box.append(p)}
+  for(const c of r.candidates.slice(0,20)){
+    const b=document.createElement('button');
+    b.textContent=c.relpath.split(/[\\/]/).pop()+' · '+tc(c.start_us)+' · '+c.status+(c.same_group?' · 同组':'');
+    b.title=c.reason;b.onclick=async()=>{
+      const cur=draftState.draft.clips[draftState.pos];
+      await draftOp('insert',{asset_id:c.asset_id,in_us:c.start_us,out_us:c.end_us,
+        after:cur?cur.clip_id:undefined});notify('已补入镜头 '+c.window_id);
+    };
+    box.append(b);
+  }
+});
+action('draftExport',async()=>{
+  const picked=await api('choose',{kind:'out'},'请选择成片保存位置');
+  if(!picked.path)return;
+  const r=await api('export_draft',{work:draftState.work,output:picked.path,fps:60,
+    size:[1920,1080],audio:$('audio').value,codec:$('codec').value},'正在从原片导出 1080P60 成片');
+  notify('已导出 '+r.report.output+' · 复用片段 '+r.report.reused_parts);
+});

@@ -82,6 +82,7 @@ def run_rough(work: Path, config_path: Path | None = None,
         write_json_atomic(candidate, draft)
         LOG.info('已有草稿，自动编排结果另存为 %s', candidate.name)
     preview_map = None
+    preview_path = None
     if preview:
         shots = clips_to_shots(draft, assets, roots_map)
         out = Path(work) / 'previews' / 'rough.mp4'
@@ -91,6 +92,7 @@ def run_rough(work: Path, config_path: Path | None = None,
         preview_map = render_timeline(shots, preview_prof, out,
                                       vcodec=config['render'].get('vcodec', 'auto'),
                                       gpu_fallback=config['render'].get('gpu_fallback', True))
+        preview_path = out
     elapsed = round(time.perf_counter() - started, 2)
     report = {
         'schema': 1,
@@ -100,7 +102,7 @@ def run_rough(work: Path, config_path: Path | None = None,
         'sections': draft['sections'],
         'revision': draft['revision'],
         'elapsed_s': elapsed,
-        'preview': str(preview_map and preview_map.get('output') or ''),
+        'preview': str(preview_path or ''),
     }
     from .contracts import write_json_atomic
     write_json_atomic(Path(work) / 'rough_report.json', report)
