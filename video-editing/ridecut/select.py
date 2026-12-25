@@ -21,12 +21,11 @@ from PIL import Image, ImageDraw, ImageFont
 from .catalog import (asset_id, file_fingerprint, get_analysis_rows, get_failed_media,
                       get_media, get_progress, get_roots_map, open_catalog,
                       primary_root, save_analysis_status, save_batch, window_id)
-from .common import DependencyError, format_tc
+from .common import DependencyError, InvalidInputError, format_tc
 from .config import config_hash, load_config, pick_font
 from .contracts import validate_selects_map, write_json_atomic
 
 LOG = logging.getLogger("ridecut")
-PTS_RE = re.compile(r"pts_time:([0-9.]+)")
 FFMPEG = "ffmpeg"
 FFPROBE = "ffprobe"
 
@@ -279,59 +278,57 @@ def stream_analyze_asset(path: Path, relpath: str, duration_us: int,
     window_sec = float(a["window_sec"])
     aw, ah = int(a["analysis_width"]), int(a["analysis_height"])
     frame_size = aw * ah * 3
-    per_window = max(1, int(round(sample_fps * window_sec)))
-    cmd = [FFMPEG, "-nostdin", "-hide_banner", "-nostats", "-loglevel", "info"]
+    window_us = round(window_sec * 1_000_000)
+    if not (window_us > 0 and sample_fps > 0 and aw > 0 and ah > 0):
+        raise ValueError("分析窗口、采样率及采样尺寸必须大于零")
+    cmd = [FFMPEG, "-nostdin", "-hide_banner", "-nostats", "-loglevel", "error"]
     if start_us > 0:
         cmd += ["-ss", f"{start_us / 1_000_000:.6f}"]
+    # fps 滤镜已生成等间隔采样。按采样序号换算微秒，避免逐帧累加舍入误差。
     cmd += ["-i", str(path), "-map", "0:v:0",
-            "-vf", f"fps={sample_fps},scale={aw}:{ah}:force_original_aspect_ratio=decrease:"
-                   f"force_divisible_by=2,pad={aw}:{ah},setsar=1,showinfo",
+            "-vf", f"fps={sample_fps}:round=up,scale={aw}:{ah}:force_original_aspect_ratio=decrease:"
+                   f"force_divisible_by=2,pad={aw}:{ah},setsar=1",
             "-f", "rawvideo", "-pix_fmt", "rgb24", "pipe:1"]
-    with tempfile.TemporaryDirectory(prefix="ffinfo_") as tmp:
-        info_path = Path(tmp) / "showinfo.log"
-        with info_path.open("wb") as info_file:
-            proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=info_file)
-            assert proc.stdout is not None
-            buf: list[np.ndarray] = []
-            times: list[int] = []
-            base_pts: int | None = None
-            try:
-                while True:
-                    raw = proc.stdout.read(frame_size)
-                    if len(raw) < frame_size:
-                        break
-                    buf.append(np.frombuffer(raw, dtype=np.uint8).reshape((ah, aw, 3)).copy())
-                proc.stdout.close()
-                rc = proc.wait()
-            except Exception:
-                proc.kill()
-                proc.wait()
-                raise
-        if rc != 0:
-            raise ValueError(f"FFmpeg 解码失败（退出码 {rc}）")
-        text = info_path.read_text(encoding="utf8", errors="replace")
-        pts_list = [float(m) for m in PTS_RE.findall(text)]
-        if len(pts_list) >= len(buf):
-            first = pts_list[0]
-            times = [round((p - first) * 1_000_000) for p in pts_list[:len(buf)]]
-        else:
-            times = [round(i * 1_000_000 / sample_fps) for i in range(len(buf))]
-        if start_us > 0:
-            # -ss 后的输出时间从断点起算，补回全局偏移
-            times = [t + start_us for t in times]
+    chunk, times = [], []
+    w_start = start_us
 
-    # 按窗口切分采样帧，保留末尾不足 3 秒的窗口；输出按原片窗口边界对齐
-    for i in range(0, len(buf), per_window):
-        chunk = buf[i:i + per_window]
-        chunk_times = times[i:i + per_window]
-        w_start = (chunk_times[0] // int(window_sec * 1_000_000)) * int(window_sec * 1_000_000)
-        w_end = min(duration_us, w_start + int(window_sec * 1_000_000))
-        if w_end <= w_start:
-            continue
-        features = extract_features(chunk, chunk_times, config)
+    def finish_window():
+        w_end = min(duration_us, w_start + window_us)
+        features = extract_features(chunk, times, config)
         score, status, reason, flags = score_window(features, config["scoring"])
-        yield row_from_window(relpath, w_start, w_end, version, features,
-                              score, status, reason, flags, aid=aid, root_id=root_id), w_end
+        return row_from_window(relpath, w_start, w_end, version, features,
+                               score, status, reason, flags, aid=aid, root_id=root_id), w_end
+
+    proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+    assert proc.stdout is not None
+    try:
+        index = 0
+        while True:
+            raw = proc.stdout.read(frame_size)
+            if not raw:
+                break
+            if len(raw) != frame_size:
+                raise ValueError("FFmpeg 返回了不完整的采样帧")
+            t = start_us + round(index * 1_000_000 / sample_fps)
+            index += 1
+            if t >= duration_us:
+                continue
+            if t >= w_start + window_us:
+                yield finish_window()
+                chunk.clear()
+                times.clear()
+                w_start = t // window_us * window_us
+            chunk.append(np.frombuffer(raw, dtype=np.uint8).reshape((ah, aw, 3)))
+            times.append(t)
+        rc = proc.wait()
+        if rc or not chunk:
+            raise ValueError(f"FFmpeg 解码失败或没有采样帧（退出码 {rc}）")
+        yield finish_window()
+    finally:
+        proc.stdout.close()
+        if proc.poll() is None:
+            proc.kill()
+            proc.wait()
 
 
 def analyze_work(work: Path, config: dict, version: str, force: bool = False) -> dict:
@@ -368,13 +365,13 @@ def analyze_work(work: Path, config: dict, version: str, force: bool = False) ->
                 continue
             fingerprint = file_fingerprint(path)
             prior = get_progress(db, aid, cfg_hash)
-            if not force and prior and prior["fingerprint"] == fingerprint \
+            if not force and prior and not prior["error"] and prior["fingerprint"] == fingerprint \
                     and prior["completed_until_us"] >= duration:
                 stats["reused"] += 1
                 stats["cached_duration_us"] += duration
                 LOG.info("复用缓存：%s", relpath)
                 continue
-            resume_us = 0 if force or prior is None or prior["fingerprint"] != fingerprint \
+            resume_us = 0 if force or prior is None or prior["error"] or prior["fingerprint"] != fingerprint \
                 else max(0, prior["completed_until_us"] - context * window_us)
             if resume_us > 0:
                 LOG.info("断点继续：%s 从 %s 起", relpath, format_tc(resume_us))
@@ -454,22 +451,27 @@ def render_selects(root: Path, candidates: list[dict], work: Path, config: dict)
     review_dir = work / "review" / "r001"
     review_dir.mkdir(parents=True, exist_ok=True)
     import hashlib as _hashlib
+    from contextlib import closing
+    with closing(open_catalog(work)) as db:
+        roots_map = get_roots_map(db)
+    sources = {roots_map.get(c.get('root_id'), root) / c['relpath'] for c in candidates}
+    stamps = {str(src): file_fingerprint(src) if src.is_file() else None for src in sources}
     signature = _hashlib.sha256(json.dumps({
         'config_hash': config_hash(config), 'candidates': candidates,
-        'profile': prof, 'font': pick_font(config),
+        'profile': prof, 'font': font, 'sources': stamps,
     }, ensure_ascii=False, sort_keys=True, default=str).encode('utf-8')).hexdigest()[:24]
     existing_map = review_dir / 'selects_map.json'
     if existing_map.is_file() and (review_dir / 'selects.mp4').is_file():
         try:
             old = json.loads(existing_map.read_text(encoding='utf-8-sig'))
-            if old.get('signature') == signature:
+            if (isinstance(old, dict) and old.get('signature') == signature
+                    and old.get('video_stamp') == file_fingerprint(review_dir / 'selects.mp4')
+                    and old.get('segments')):
+                validate_selects_map(old)
                 LOG.info('复用审片串片缓存：%s', existing_map)
                 return old
-        except (json.JSONDecodeError, OSError):
+        except (ValueError, OSError, AttributeError, TypeError, InvalidInputError):
             pass
-    from contextlib import closing
-    with closing(open_catalog(work)) as db:
-        roots_map = get_roots_map(db)
     segments: list[dict] = []
     if not candidates:
         raise ValueError("没有可用候选镜头，保留旧版审片结果，请检查失败与复核清单")
@@ -535,6 +537,7 @@ def render_selects(root: Path, candidates: list[dict], work: Path, config: dict)
         "profile": {"size": [w, h], "fps_num": prof["fps_num"], "fps_den": prof["fps_den"]},
         "font": font or "short_id",
         "signature": signature,
+        "video_stamp": file_fingerprint(target),
         "segments": segments,
     }
     validate_selects_map(map_data)
@@ -544,7 +547,7 @@ def render_selects(root: Path, candidates: list[dict], work: Path, config: dict)
 
 def _map_position(row: dict, segments: list[dict], fps: float) -> tuple[str, str]:
     for seg in segments:
-        if seg["relpath"] == row["relpath"] and row["start_us"] < seg["src_out_us"] \
+        if seg["asset_id"] == row["asset_id"] and row["start_us"] < seg["src_out_us"] \
                 and row["end_us"] > seg["src_in_us"]:
             first = seg["first_frame"] + round((max(row["start_us"], seg["src_in_us"])
                                                 - seg["src_in_us"]) * fps / 1_000_000)

@@ -36,6 +36,25 @@ class QualityTests(unittest.TestCase):
         with closing(sqlite3.connect(self.work / 'catalog.sqlite')) as db:
             return get_analysis_rows(db, 'a1')
 
+    def test_stream_yields_before_eof_and_cleans_up(self):
+        from io import BytesIO
+        from unittest.mock import patch
+        from ridecut.config import DEFAULT_CONFIG
+        from ridecut.select import stream_analyze_asset
+        with patch('ridecut.select.subprocess.Popen') as start:
+            proc = start.return_value
+            proc.stdout = BytesIO(bytes(320 * 180 * 3 * 20))
+            proc.poll.return_value = None
+            gen = stream_analyze_asset(Path('a'), 'a', 10000000, 0, DEFAULT_CONFIG, 'a1')
+            self.assertEqual(next(gen)[1], 3000000)
+            self.assertLess(proc.stdout.tell(), 320 * 180 * 3 * 20)
+            gen.close()
+            proc.kill.assert_called_once()
+            proc.stdout = BytesIO()
+            proc.wait.return_value = 0
+            with self.assertRaisesRegex(ValueError, '没有采样帧'):
+                list(stream_analyze_asset(Path('a'), 'a', 10000000, 0, DEFAULT_CONFIG, 'a1'))
+
     def test_night_motion_blur_and_overexposure_not_silently_dropped(self):
         # 夜间低亮度（不直接丢弃）、快速过弯/抖动、过曝逆光
         ff('-f', 'lavfi', '-i', 'testsrc2=size=320x180:rate=30:duration=6',

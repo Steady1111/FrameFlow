@@ -10,7 +10,7 @@ from . import catalog, draft_store, planner, select
 from .common import InvalidInputError, setup_logging
 from .config import load_config
 from .contracts import validate_profile, write_json_atomic
-from .draft import clips_to_shots
+from .draft import clips_to_shots, check_revision
 from .ffenv import apply as apply_env, require_dependencies
 from .recommenders import recommend
 from .render import render_timeline
@@ -96,8 +96,12 @@ def run_rough(work: Path, config_path: Path | None = None,
         from .contracts import write_json_atomic
         shots = clips_to_shots(draft, assets, roots_map)
         preview_prof = {'size': [1280, 720], 'fps_num': 30, 'fps_den': 1}
+        import tempfile
+        sources = {s.source for s in shots}
         sig = hashlib.sha256(json.dumps({
-            'shots': shots, 'prof': preview_prof,
+            'shots': shots, 'prof': preview_prof, 'schema': 2,
+            'sources': {str(src): catalog.file_fingerprint(src) for src in sources},
+            'project_id': draft['project_id'], 'revision': draft['revision'],
             'vcodec': config['render'].get('vcodec', 'auto'),
         }, ensure_ascii=False, sort_keys=True, default=str).encode('utf-8')).hexdigest()[:12]
         out = Path(work) / 'previews' / f'rough-{sig}.mp4'
@@ -106,23 +110,39 @@ def run_rough(work: Path, config_path: Path | None = None,
         if out.is_file() and map_file.is_file():
             try:
                 preview_map = json.loads(map_file.read_text(encoding='utf-8-sig'))
-                reused = preview_map.get('signature') == sig
-            except (OSError, json.JSONDecodeError):
+                reused = (isinstance(preview_map, dict) and preview_map.get('signature') == sig
+                          and preview_map.get('video_stamp') == catalog.file_fingerprint(out)
+                          and len(preview_map.get('segments') or []) == len(shots))
+            except (OSError, ValueError, TypeError):
                 reused = False
         if reused:
             LOG.info('复用粗剪预览缓存：%s', out.name)
         else:
-            preview_map = render_timeline(shots, preview_prof, out,
-                                          vcodec=config['render'].get('vcodec', 'auto'),
-                                          gpu_fallback=config['render'].get('gpu_fallback', True))
-            preview_map['signature'] = sig
-            write_json_atomic(map_file, preview_map)
+            # 在同一卷的独立目录生成，损坏的缓存只在新预览可用后替换。
+            out.parent.mkdir(parents=True, exist_ok=True)
+            with tempfile.TemporaryDirectory(dir=out.parent) as tmp:
+                staged = Path(tmp) / out.name
+                preview_map = render_timeline(
+                    shots, preview_prof, staged, revision=draft['revision'],
+                    project_id=draft['project_id'],
+                    vcodec=config['render'].get('vcodec', 'auto'),
+                    gpu_fallback=config['render'].get('gpu_fallback', True))
+                preview_map.update(signature=sig, output=str(out),
+                                   video_stamp=catalog.file_fingerprint(staged))
+                staged.replace(out)
+                write_json_atomic(map_file, preview_map)
         preview_path = out
         # 同步规范命名 previews/rough.mp4 与 rough_map.json；浏览器播放占用时跳过覆盖
         canonical = Path(work) / 'previews' / 'rough.mp4'
         try:
-            shutil.copyfile(out, canonical)
-            write_json_atomic(Path(work) / 'previews' / 'rough_map.json',
+            if existing is not None:
+                LOG.info('保留原稿预览，候选稿单独播放')
+            else:
+                with tempfile.TemporaryDirectory(dir=out.parent) as tmp:
+                    staged = Path(tmp) / canonical.name
+                    shutil.copy2(out, staged)
+                    staged.replace(canonical)
+                write_json_atomic(Path(work) / 'previews' / 'rough_map.json',
                               {**preview_map, 'output': str(canonical), 'signature': sig})
         except PermissionError:
             LOG.info('previews/rough.mp4 正被播放器占用，保留现有文件')
@@ -149,13 +169,15 @@ def run_rough(work: Path, config_path: Path | None = None,
 def run_export(work: Path, output: Path, *, config_path: Path | None = None,
                fps: int | None = None, size: list[int] | None = None,
                audio_mode: str = 'keep', vcodec: str | None = None,
-               verbose: bool = False) -> dict:
+               verbose: bool = False, expected_revision: int | None = None) -> dict:
     """正式导出：从原片渲染，复用未变化镜头片段缓存，禁止覆盖已有成片。"""
     setup_logging(work, verbose)
     config = load_config(work, config_path)
     draft = draft_store.load_draft(work)
     if draft is None:
         raise InvalidInputError('未找到草稿，请先执行 rough 或建立剪辑序列')
+    if expected_revision is not None:
+        check_revision(draft, expected_revision)
     out = Path(output).resolve()
     if out.suffix.lower() != '.mp4':
         raise InvalidInputError('输出文件必须是 .mp4')
@@ -173,6 +195,7 @@ def run_export(work: Path, output: Path, *, config_path: Path | None = None,
     started = time.perf_counter()
     mapping = render_timeline(
         shots, profile, out, audio_mode=audio_mode,
+        revision=draft['revision'], project_id=draft['project_id'],
         vcodec=vcodec or config['render'].get('vcodec', 'auto'),
         crf=int(config['render'].get('crf', 20)),
         preset=config['render'].get('preset', 'veryfast'),
@@ -181,7 +204,7 @@ def run_export(work: Path, output: Path, *, config_path: Path | None = None,
     elapsed = round(time.perf_counter() - started, 2)
     report = {
         'schema': 1,
-        'project_id': work.name,
+        'project_id': draft['project_id'],
         'revision': draft['revision'],
         'output': str(out),
         'map': str(out.with_name(out.stem + '_map.json')),

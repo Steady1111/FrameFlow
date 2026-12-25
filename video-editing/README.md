@@ -27,7 +27,14 @@ py -3 -m venv .venv
 .\.venv\Scripts\python.exe -m ridecut ingest "E:\Trip\raw" "..\FrameFlowFiles\FrameFlowWork\trip01" --resume
 ```
 
-将示例素材目录换成实际路径。每趟行程使用独立工作目录，放在原片目录外。首次索引后可重复运行。按相对路径、大小和修改时间复用成功记录，换盘后保留目录结构即可。若内容变化但三项都相同，去掉 --resume 强制重建。
+将示例素材目录换成实际路径。每趟行程使用独立工作目录，放在原片目录外。首次索引后可重复运行。使用 --resume 时按根目录、相对路径和素材指纹复用成功记录。指纹取文件大小、修改时间和首尾各 64 KiB，无法识别仅中间变化且大小与时间不变的文件。换盘请保留相对路径与修改时间，在项目管理中重定位。工作台逐一检查在用原片，缺失或指纹不匹配会保留原绑定。旧库缺指纹时先在原目录重新登记。
+
+### 审片与导出保护
+
+- 在草稿弹窗点击镜头，从该镜头的原片入点播放。补找会把播放位置换算到当前草稿时间线。换序后仍选中移动的镜头。
+- 编辑必须带整数修订号。插入、替换和裁剪会校验当前项目的素材及入出点。工作台导出前检查所见修订，遇到版本冲突请重新打开草稿确认修改。
+- 再次编排会单独显示候选稿预览。编辑和导出仍操作已保存的原稿。候选预览路径见 rough_report.json。
+- 混合音轨按镜头裁剪长度补静音。原片与索引不符时请先核对原片，再重新登记和审片。导出映射记录项目与修订号，视频或同名映射已存在时请更换文件名。
 
 catalog.sqlite 核心业务表为 `roots / assets / windows / progress`（另有 `meta` 记录 schema 版本）：`roots` 保存素材根目录，`assets` 保存文件指纹、时长、设备型号、错误与 `present` 标记，`windows` 通过 `asset_id` 关联素材并保存 `[start_us, end_us)` 整数微秒时间窗（末尾不足一个完整窗口仍保留），`progress` 保存各素材分析检查点。探测失败仍继续处理其余素材，退出码为 3（部分失败）。首次打开旧版五表工作库会自动备份到 `runs/migrations/` 后迁移，失败自动回滚。
 
@@ -79,7 +86,7 @@ cd E:\MyCodingFiles\FrameFlow\video-editing
 - **规格**：分析采样 320×180@2fps、审片串片与粗剪预览 1280×720@30、正式成片默认 1920×1080@60；支持横竖屏、30/60fps、原声/静音、CPU 默认与 GPU 失败回退。正式导出回到原片，未变化镜头复用 `cache/parts` 片段缓存，禁止覆盖已有成片，输出 `*_map.json` 与 `exports/export_report.json`。
 - **草稿**：`draft.json` schema=2，每个镜头有稳定 `clip_id`、绝对整数微秒范围、`locked` 与 `origin`；`drafts/rNNN.json` 存版本快照，`drafts/history.json` 存撤销/重做历史。所有 `edit` 必须带 `--revision`，过期返回 `STALE_REVISION`（退出码 5）。
 - **退出码**：0 成功 / 2 参数或计划无效 / 3 部分素材失败 / 4 依赖或原片缺失 / 5 编辑版本冲突 / 6 渲染失败。
-- **统计**：`analysis_report.json` 区分 `ingest_elapsed_s / analysis_elapsed_s / selection_elapsed_s / render_elapsed_s / total_elapsed_s`，未发生阶段为 null；`config_hash` 只哈希分析与评分配置，改导出规格不会触发重新分析。候选不变时审片串片按 `selects_map.json` 签名复用；粗剪预览按镜头内容签名复用，并同步生成规范命名的 `previews/rough.mp4` 与 `rough_map.json`。
+- **统计**：`analysis_report.json` 区分 `ingest_elapsed_s / analysis_elapsed_s / selection_elapsed_s / render_elapsed_s / total_elapsed_s`，未发生阶段为 null；`config_hash` 只哈希分析与评分配置，改导出规格不会触发重新分析。审片串片和粗剪预览复用前检查原片指纹、输出指纹和签名。首次生成草稿时写入 `previews/rough.mp4` 与 `rough_map.json`。
 
 ## 实测性能参考（合成素材，非真实摩旅验收）
 

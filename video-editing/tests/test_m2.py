@@ -78,6 +78,29 @@ class M2Tests(unittest.TestCase):
         self.assertEqual(again['report']['preview'], result['report']['preview'])
         self.assertTrue((self.work / 'previews' / 'rough.mp4').is_file())
 
+    def test_preview_cache_recovery_and_source_identity(self):
+        from ridecut.select import _map_position
+        segments = [{'asset_id': aid, 'relpath': 'same.mp4', 'src_in_us': 0,
+                     'src_out_us': 1000000, 'first_frame': i * 30}
+                    for i, aid in enumerate(('a', 'b'))]
+        row = dict(asset_id='b', relpath='same.mp4', start_us=0, end_us=1000000)
+        self.assertEqual(_map_position(row, segments, 30), ('30', '60'))
+        result = run_rough(self.work, target_seconds=12)
+        cache = Path(result['report']['preview'])
+        cache.write_bytes(b'broken')
+        original = self.work / 'previews' / 'rough.mp4'
+        saved = original.read_bytes()
+        run_rough(self.work, target_seconds=12)
+        self.assertGreater(cache.stat().st_size, 100)
+        for src in self.raw.glob('*.MP4'):
+            import os
+            os.utime(src, ns=(src.stat().st_atime_ns, src.stat().st_mtime_ns + 2000000000))
+        ingest(self.raw, self.work)
+        run_selects(self.work)
+        new = run_rough(self.work, target_seconds=12)
+        self.assertNotEqual(new['report']['preview'], str(cache))
+        self.assertEqual(original.read_bytes(), saved)
+
     def test_zero_candidates_keeps_existing_draft(self):
         run_rough(self.work, target_seconds=12)
         before = load_draft(self.work)

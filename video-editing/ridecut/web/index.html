@@ -51,8 +51,9 @@
 <div class="bar"><label>成片画幅<select id="draftSize"><option>1920×1080</option><option>1080×1920</option><option>1280×720</option><option>720×1280</option></select></label><label>成片帧率<select id="draftFps"><option value="60">60 FPS</option><option value="30">30 FPS</option></select></label></div>
 <div class="bar"><label>声音<select id="draftAudio"><option value="keep">保留原声</option><option value="mute">静音</option></select></label><label>编码<select id="draftCodec"><option value="libx264">CPU · H.264</option><option value="h264_nvenc">NVIDIA · 失败回退 CPU</option></select></label></div>
 <small>草稿序列支持拖拽排序；左侧候选与下方补找结果都可「替换当前镜头」或「插入其后」。</small>
+<small id="draftCaption"></small><video id="draftVideo" controls playsinline hidden></video>
 <div id="draftTrack"></div><div id="draftEditor" hidden><small id="draftClipInfo"></small>
-<div class="bar"><label>原片入点（秒）<input id="dIn" type="number" min="0" step="0.01"></label><label>出点（秒）<input id="dOut" type="number" min="0" step="0.01"></label><button class="lime" id="dTrim">应用并预览</button></div>
+<div class="bar"><label>镜头内入点（秒）<input id="dIn" type="number" min="0" step="0.01"></label><label>出点（秒）<input id="dOut" type="number" min="0" step="0.01"></label><button class="lime" id="dTrim">应用并预览</button></div>
 <div class="bar"><button id="dLeft">← 前移</button><button id="dRight">后移 →</button><button id="dLock">锁定 / 解锁</button><button id="dRemove">移除</button></div></div>
 <div id="findList" hidden></div></dialog>
 <dialog id="envBox"><h2>运行环境自检</h2>

@@ -3,11 +3,13 @@ from __future__ import annotations
 
 import copy
 import json
+from contextlib import closing
 from pathlib import Path
 
+from . import catalog
 from .common import InvalidInputError
-from .contracts import read_json, write_json_atomic
-from .draft import check_revision, validate_draft
+from .contracts import check_range, read_json, write_json_atomic
+from .draft import apply_edit, check_revision, validate_draft
 
 HISTORY_LIMIT = 50
 
@@ -60,6 +62,31 @@ def record_change(work: Path, before: dict | None, after: dict) -> None:
         history['past'] = history['past'][-HISTORY_LIMIT:]
     history['future'] = []
     save_history(work, history)
+
+
+def edit_draft(work: Path, operation: str, revision: int | None, params: dict) -> dict:
+    """工作台和 CLI 共用写入入口。所有校验通过后才修改撤销历史及草稿。"""
+    current = load_draft(work)
+    if current is None:
+        raise InvalidInputError('未找到草稿，请先生成粗剪')
+    check_revision(current, revision)
+    updated = apply_edit(current, operation, expected_revision=revision, **params)
+    # 只校验本次编辑的素材，允许用户移除或替换已离线的其他镜头。
+    if operation in ('trim', 'insert', 'replace'):
+        if operation == 'insert':
+            previous = {c['clip_id'] for c in current['clips']}
+            clip = next(c for c in updated['clips'] if c['clip_id'] not in previous)
+        else:
+            clip = next(c for c in updated['clips'] if c['clip_id'] == params['clip_id'])
+        with closing(catalog.open_catalog(work)) as db:
+            asset = next((a for a in catalog.get_media(db)
+                          if a['asset_id'] == clip['asset_id']), None)
+        if asset is None:
+            raise InvalidInputError(f"当前项目中无可用素材 {clip['asset_id']}，请刷新素材索引")
+        check_range(clip['in_us'], clip['out_us'], asset['duration_us'], clip['clip_id'])
+        clip['relpath'] = asset['relpath']
+    record_change(work, current, updated)
+    return save_draft(work, updated)
 
 
 def undo(work: Path, expected_revision: int) -> dict:

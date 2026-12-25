@@ -49,9 +49,9 @@
 `config_hash` 只哈希 `analysis + scoring + version`：修改导出分辨率/帧率只影响渲染缓存，不触发重新分析。
 
 缓存层级：
-1. **分析缓存**：`progress` 指纹 + `config_hash` 匹配 → 跳过解码，`analysis_elapsed_s` 记 0。
-2. **审片串片缓存**：`review/r001/selects_map.json` 内的 `signature`（候选 + 渲染 profile + 字体）一致且 `selects.mp4` 存在 → 直接复用。
-3. **粗剪预览缓存**：镜头内容 + 预览 profile 哈希生成 `previews/rough-<sig>.mp4`，已存在且签名一致则复用；同时同步维护规范命名的 `previews/rough.mp4` 与 `rough_map.json`（播放器占用时跳过覆盖）。
+1. **分析缓存** 按窗口读取等间隔采样帧，保留一个窗口和下一帧。仅当检查点无错误、覆盖全长且素材指纹与分析配置匹配时跳过解码。切换配置从首窗写入时同步淘汰该素材的旧窗口和旧检查点。
+2. **精选串片** 以素材 ID 区分多盘同名文件。复用前校验原片指纹、候选与配置签名、输出指纹及映射结构。
+3. **粗剪预览缓存** 按原片指纹、镜头、项目、修订和预览规格生成 `previews/rough-<sig>.mp4`，复用前核对输出指纹与段数。首稿同步写入 `rough.mp4` 和 `rough_map.json`。候选稿使用独立预览路径，保留首稿文件。
 4. **正式导出片段缓存**：`cache/parts/<key>.mp4`，key 含源路径、入出点、profile、编码参数、音频模式与 `file_fingerprint`；修改单个镜头时未变化镜头直接复用。片段渲染到临时文件，探测帧数 > 0 后并入；最终输出临时文件校验通过后原子发布。
 
 `analysis_report.json` 字段：`ingest_elapsed_s / analysis_elapsed_s / selection_elapsed_s / render_elapsed_s / total_elapsed_s`（未发生阶段为 null）、`cached_assets`、`cache_reuse_s`（复用素材总时长秒数）、`total_duration_s`、`selected_duration_s`、`compression_ratio`、`cache_bytes`。

@@ -90,6 +90,7 @@ def load_config(work: Path, config_path: Path | None = None) -> dict:
 def config_hash(config: dict) -> str:
     """仅哈希影响分析结果的字段，避免输出规格变化导致重复解码。"""
     relevant = {
+        "sampling_revision": 2,
         "analysis": config["analysis"],
         "scoring": config["scoring"],
         "version": config.get("version", 1),

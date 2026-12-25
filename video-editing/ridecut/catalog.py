@@ -158,14 +158,15 @@ def migrate_legacy(db, work: Path) -> dict:
             'SELECT path,size,mtime_ns,duration_us,time_base,model,error,present FROM media'
         ).fetchall()
         old_windows = db.execute('SELECT path,start_us,end_us FROM windows').fetchall()
+        tables = _tables(db)
         old_analysis = db.execute(
             '''SELECT relpath,start_us,end_us,analysis_version,status,flags_json,score,
                       group_id,reason,features_json FROM window_analysis'''
-        ).fetchall()
+        ).fetchall() if 'window_analysis' in tables else []
         old_progress = db.execute(
             '''SELECT relpath,stage,config_hash,completed_until_us,error,fingerprint
                FROM analysis_progress'''
-        ).fetchall()
+        ).fetchall() if 'analysis_progress' in tables else []
         with db:
             if 'windows' in _tables(db):
                 db.execute('ALTER TABLE windows RENAME TO windows_old')
@@ -283,9 +284,19 @@ def project_root(work: Path) -> Path:
         return primary_root(db)
 
 
+def _new_root_id(db, resolved: str) -> str:
+    # 换盘后旧路径可能被另一张存储卡复用。原 ID 始终属于已迁移的根。
+    rid = make_root_id(resolved)
+    suffix = 0
+    while db.execute('SELECT 1 FROM roots WHERE root_id=?', (rid,)).fetchone():
+        suffix += 1
+        rid = make_root_id(f'{resolved}|{suffix}')
+    return rid
+
+
 def add_root(db, path: Path, label: str | None = None) -> str:
     resolved = str(Path(path).resolve())
-    rid = make_root_id(resolved)
+    rid = _new_root_id(db, resolved)
     with db:
         db.execute('INSERT INTO roots(root_id,path,label,added_at) VALUES(?,?,?,?)',
                    (rid, resolved, label, _now()))
@@ -301,6 +312,20 @@ def relocate_root(db, root_id: str, new_path: Path) -> dict:
     row = db.execute('SELECT path FROM roots WHERE root_id=?', (root_id,)).fetchone()
     if not row:
         raise ValueError(f'未知根目录：{root_id}')
+    target = Path(resolved)
+    if any(rid != root_id and path == target for rid, path in get_roots_map(db).items()):
+        raise ValueError('该目录已绑定其他素材根目录')
+    # 全部在用素材通过校验后再修改绑定，避免同名文件被错误用于旧草稿。
+    for relpath, expected in db.execute(
+            'SELECT relpath,fingerprint FROM assets WHERE root_id=? AND present=1 AND duration_us>0',
+            (root_id,)):
+        if not expected:
+            raise ValueError(f'缺少原片指纹，请先在原目录重新登记素材：{relpath}')
+        file = (target / relpath).resolve()
+        if not file.is_relative_to(target) or not file.is_file():
+            raise ValueError(f'重定位目录缺少原片：{relpath}')
+        if file_fingerprint(file) != expected:
+            raise ValueError(f'重定位原片指纹不匹配：{relpath}')
     with db:
         db.execute('UPDATE roots SET path=? WHERE root_id=?', (resolved, root_id))
     return {'root_id': root_id, 'old_path': row[0], 'path': resolved}
@@ -323,16 +348,16 @@ def ingest(source: Path | list[Path], work: Path, resume=False) -> dict:
             if not paths:
                 raise ValueError('未找到支持的视频，原索引保持不变')
             with db:
-                existing = db.execute('SELECT root_id FROM roots WHERE path=?', (str(src),)).fetchone()
-                if existing:
-                    rid = existing[0]
-                else:
-                    rid = make_root_id(src)
-                    db.execute('INSERT INTO roots(root_id,path,label,added_at) VALUES(?,?,?,?) '
-                               'ON CONFLICT(root_id) DO UPDATE SET path=excluded.path',
+                rid = next((k for k, path in get_roots_map(db).items() if path == src), None)
+                if rid is None:
+                    rid = _new_root_id(db, str(src))
+                    db.execute('INSERT INTO roots(root_id,path,label,added_at) VALUES(?,?,?,?)',
                                (rid, str(src), None, _now()))
                 db.execute("INSERT OR REPLACE INTO meta(key,value) VALUES('primary_root_id',?)", (rid,))
                 db.execute('UPDATE assets SET present=0 WHERE root_id=?', (rid,))
+                # 中断探测时，不能把尚未走到的已有素材误报为离线。
+                db.executemany('UPDATE assets SET present=1 WHERE root_id=? AND relpath=?',
+                               ((rid, p.relative_to(src).as_posix()) for p in paths))
             for path in paths:
                 relpath = path.relative_to(src).as_posix()
                 aid = asset_id(rid, relpath)
@@ -340,20 +365,17 @@ def ingest(source: Path | list[Path], work: Path, resume=False) -> dict:
                     db.execute('''INSERT INTO assets(asset_id,root_id,relpath,present)
                         VALUES(?,?,?,1)
                         ON CONFLICT(asset_id) DO UPDATE SET present=1''', (aid, rid, relpath))
-                old = db.execute('SELECT duration_us,fingerprint FROM assets WHERE asset_id=?',
+                old = db.execute('SELECT duration_us,fingerprint,error FROM assets WHERE asset_id=?',
                                  (aid,)).fetchone()
                 size = stamp = duration = base = model = fp = error = None
                 try:
                     st = path.stat()
                     size, stamp = st.st_size, st.st_mtime_ns
-                    if resume and db.execute(
-                        'SELECT 1 FROM assets WHERE asset_id=? AND bytes=? AND mtime_ns=? '
-                        'AND duration_us>0 AND error IS NULL', (aid, size, stamp)
-                    ).fetchone():
+                    fp = file_fingerprint(path)
+                    if resume and old[0] and old[1] == fp and old[2] is None:
                         stats['reused'] += 1
                         continue
                     duration, base, model = probe(path)
-                    fp = file_fingerprint(path)
                     stats['indexed'] += 1
                 except (ValueError, OSError) as exc:
                     if isinstance(exc, FileNotFoundError) and exc.filename == 'ffprobe':
@@ -362,13 +384,14 @@ def ingest(source: Path | list[Path], work: Path, resume=False) -> dict:
                     stats['failed'] += 1
                 with db:
                     # 仅当素材内容/时长变化时清理分析与进度缓存； unchanged 时保留分析结果
-                    if old and old[0] != duration:
+                    if old[0] != duration or old[1] != fp:
                         db.execute('DELETE FROM windows WHERE asset_id=?', (aid,))
                         db.execute('DELETE FROM progress WHERE asset_id=?', (aid,))
                     db.execute('''UPDATE assets SET bytes=?,mtime_ns=?,duration_us=?,time_base=?,
                                   model=?,fingerprint=?,error=? WHERE asset_id=?''',
                                (size, stamp, duration, base, model, fp, error, aid))
-                    if duration:
+                    if duration and not db.execute(
+                            'SELECT 1 FROM windows WHERE asset_id=? LIMIT 1', (aid,)).fetchone():
                         version = db.execute(
                             "SELECT value FROM meta WHERE key='analysis_version'").fetchone()
                         ver = version[0] if version else 'a1'
@@ -421,6 +444,11 @@ def save_batch(db, aid: str, config_hash: str, rows: list[dict],
                completed_until_us: int, fingerprint: str, error: str | None = None):
     """窗口结果与进度在同一事务内落库，进度只越过已落库的连续范围。"""
     with db:
+        # windows 只保存当前配置的窗口。开始全新分析时，原子清除默认
+        # 3 秒占位窗及过期检查点，避免切换窗长后重复主键或误命中旧配置。
+        if (rows and rows[0]['start_us'] == 0) or (error and not completed_until_us):
+            db.execute('DELETE FROM windows WHERE asset_id=?', (aid,))
+            db.execute("DELETE FROM progress WHERE asset_id=? AND stage='analyze'", (aid,))
         if rows:
             db.executemany('''INSERT INTO windows(
                 window_id,asset_id,root_id,relpath,start_us,end_us,analysis_version,
@@ -441,7 +469,9 @@ def save_batch(db, aid: str, config_hash: str, rows: list[dict],
 
 
 def get_analysis_rows(db, analysis_version: str, relpath: str | None = None) -> list[dict]:
-    sql = f'SELECT {",".join(ANALYSIS_COLUMNS)} FROM windows WHERE analysis_version=?'
+    sql = (f'SELECT {",".join(ANALYSIS_COLUMNS)} FROM windows WHERE analysis_version=? '
+           'AND asset_id IN (SELECT asset_id FROM assets WHERE present=1 AND duration_us>0 '
+           'AND error IS NULL)')
     args: list = [analysis_version]
     if relpath is not None:
         sql += ' AND relpath=?'

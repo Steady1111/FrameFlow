@@ -97,11 +97,20 @@ class StudioWorkflowTests(unittest.TestCase):
         found = self.app.execute('quickfind', {'work': str(self.work), 'at_us': 0})
         self.assertIsInstance(found['candidates'], list)
         out = self.base / '工作台成片.mp4'
+        from ridecut.common import StaleRevisionError
+        with self.assertRaises(StaleRevisionError):
+            self.app.execute('export_draft', {'work': str(self.work), 'output': str(out),
+                                               'revision': edited['revision']})
+        self.assertFalse(out.exists())
         exported = self.app.execute('export_draft', {'work': str(self.work),
                                                      'output': str(out), 'fps': 60,
                                                      'size': [1920, 1080], 'audio': 'mute'})
         self.assertTrue(out.is_file())
         self.assertIn('url', exported)
+        import json
+        mapping = json.loads(out.with_name(out.stem + '_map.json').read_text(encoding='utf8'))
+        self.assertEqual(mapping['revision'], undone['revision'])
+        self.assertEqual(mapping['project_id'], rough['draft']['project_id'])
 
     def test_controls_include_new_features(self):
         page = (WEB / 'index.html').read_text(encoding='utf8')

@@ -67,13 +67,15 @@ def _encode_cli(args: list[str], vcodec: str, fallback: bool) -> None:
                 continue
             cleaned.append(tok)
             i += 1
+        # 本次编码的私有片段可能已经写入文件，-n 会阻止 CPU 重试。
+        Path(args[-1]).unlink(missing_ok=True)
         ff(*cleaned)
 
 
 def _verify_output(path: Path) -> None:
     subprocess.run(["ffprobe", "-v", "error", "-show_entries", "stream=codec_name",
                     "-of", "json", str(path)], check=True, capture_output=True)
-    subprocess.run(["ffmpeg", "-nostdin", "-v", "error", "-i", str(path),
+    subprocess.run(["ffmpeg", "-nostdin", "-v", "error", "-xerror", "-i", str(path),
                     "-f", "null", "-"], check=True, capture_output=True)
 
 
@@ -81,23 +83,53 @@ def _frame_count(path: Path) -> int:
     out = subprocess.check_output([
         "ffprobe", "-v", "error", "-select_streams", "V:0",
         "-show_entries", "stream=nb_frames", "-of",
-        "default=noprint_wrappers=1:nokey=1", str(path)], text=True).strip()
+        "default=noprint_wrappers=1:nokey=1", str(path)], text=True,
+        stderr=subprocess.PIPE).strip()
     return int(out) if out.isdigit() else 0
+
+
+def _cached_frames(path: Path | None) -> int:
+    if not path or not path.is_file():
+        return 0
+    try:
+        # faststart 的帧数在文件头，文件截断后仍可能读到原帧数。
+        result = subprocess.run([
+            "ffprobe", "-v", "error", "-select_streams", "V:0", "-count_packets",
+            "-show_entries", "stream=nb_frames,nb_read_packets", "-of",
+            "default=noprint_wrappers=1:nokey=1", str(path)
+        ], check=True, capture_output=True)
+        counts = result.stdout.split()
+        if not result.stderr and len(counts) == 2 and counts[0].isdigit() and counts[0] == counts[1]:
+            return int(counts[0])
+    except subprocess.CalledProcessError:
+        pass
+    LOG.warning("片段缓存不完整，重新渲染：%s", path)
+    return 0
+
+
+def _publish(src: Path, dest: Path) -> None:
+    """同盘原子发布，目标在编码期间出现也绝不替换。"""
+    if os.name == "nt":
+        os.rename(src, dest)
+    else:
+        os.link(src, dest)
 
 
 def render_timeline(shots: list, profile: dict, output: Path, *,
                     audio_mode: str = "keep", vcodec: str = "auto",
                     crf: int = 20, preset: str = "veryfast",
                     gpu_fallback: bool = True, music: Path | None = None,
-                    cache_dir: Path | None = None) -> dict:
+                    cache_dir: Path | None = None, revision: int = 1,
+                    project_id: str | None = None) -> dict:
     """按输出规格渲染镜头列表，返回按实际编码帧数生成的播放位置映射。"""
     prof = validate_profile(profile)
     w, h = prof["size"]
     fps = f"{prof['fps_num']}/{prof['fps_den']}"
     if not shots:
         raise RenderError("镜头列表为空")
-    if output.exists():
-        raise RenderError(f"输出已存在，禁止覆盖：{output}")
+    map_path = output.with_name(output.stem + "_map.json")
+    if output.exists() or map_path.exists():
+        raise RenderError(f"输出或映射已存在，禁止覆盖：{output}")
     if music and not music.is_file():
         raise RenderError(f"找不到音乐文件：{music}")
     if audio_mode not in ("keep", "mute"):
@@ -110,10 +142,10 @@ def render_timeline(shots: list, profile: dict, output: Path, *,
     keep_audio = audio_mode == "keep" and music is None \
         and any(has_audio(Path(_shot_range(s)[2])) for s in shots)
 
-    tmp_out = output.with_name(output.name + ".tmp.mp4")
     try:
-        with tempfile.TemporaryDirectory(prefix="ffrender_") as tmp:
-            folder = Path(tmp)
+        with tempfile.TemporaryDirectory(prefix="ffrender_", dir=output.parent) as tmp:
+            folder = Path(tmp).resolve()
+            tmp_out = folder / "publish.mp4"
             names: list[str] = []
             segments: list[dict] = []
             first_frame = 0
@@ -127,19 +159,21 @@ def render_timeline(shots: list, profile: dict, output: Path, *,
                 if cache_dir is not None:
                     from .catalog import file_fingerprint
                     key = hashlib.sha256(repr((
-                        source, start, duration, w, h, fps, requested, crf,
+                        "parts-v2", source, start, duration, w, h, fps, requested, crf, cpu_preset,
                         keep_audio, str(music or ''), file_fingerprint(src_path)
                     )).encode('utf-8')).hexdigest()[:24]
-                    cached = Path(cache_dir) / (key + '.mp4')
-                part = cached if (cached and cached.is_file() and _frame_count(cached) > 0) \
-                    else folder / f"{i:04d}.mp4"
-                if not part.exists():
+                    cached = Path(cache_dir).absolute() / (key + '.mp4')
+                frames = _cached_frames(cached)
+                if not frames:
+                    part = folder / f"{i:04d}.mp4"
                     vf = f"{fit(w, h)},fps={fps}"
                     need_silence = keep_audio and not has_audio(src_path)
                     # 所有 -i 输入必须先声明，再统一列出 -map 与输出选项
-                    cmd = ["-ss", f"{start:.6f}", "-i", source, "-t", f"{duration:.6f}"]
+                    cmd = ["-ss", f"{start:.6f}", "-i", source]
                     if need_silence:
                         cmd += ["-f", "lavfi", "-i", "anullsrc=channel_layout=stereo:sample_rate=48000"]
+                    # -t 必须是输出选项，否则只限制补入的静音，视频会一直播放到片尾。
+                    cmd += ["-t", f"{duration:.6f}"]
                     if keep_audio:
                         cmd += ["-map", "0:v:0", "-map", "1:a:0" if need_silence else "0:a:0?"]
                         cmd += ["-af", "apad", "-ar", "48000", "-ac", "2",
@@ -151,14 +185,18 @@ def render_timeline(shots: list, profile: dict, output: Path, *,
                             *quality, "-preset", cpu_preset,
                             "-r", fps, "-movflags", "+faststart", str(part)]
                     _encode_cli(cmd, requested, gpu_fallback)
+                    frames = _frame_count(part)
+                    if not frames:
+                        raise RenderError(f"镜头没有可输出的视频帧：{source}")
                     if cached is not None:
                         cached.parent.mkdir(parents=True, exist_ok=True)
-                        tmp_c = cached.with_name(cached.name + '.tmp')
-                        shutil.copyfile(part, tmp_c)
-                        os.replace(tmp_c, cached)
+                        with tempfile.TemporaryDirectory(dir=cached.parent) as staging:
+                            tmp_c = Path(staging) / cached.name
+                            shutil.copyfile(part, tmp_c)
+                            os.replace(tmp_c, cached)
                 else:
+                    part = cached
                     reused_parts += 1
-                frames = _frame_count(part)
                 segments.append({
                     "clip_id": getattr(shot, "clip_id", f"c{i + 1:04d}"),
                     "first_frame": first_frame,
@@ -166,7 +204,8 @@ def render_timeline(shots: list, profile: dict, output: Path, *,
                     "src_in_us": round(start * 1_000_000),
                 })
                 first_frame += frames
-                names.append(f"file '{part.as_posix()}'")
+                escaped = part.as_posix().replace("'", "'\\''")
+                names.append(f"file '{escaped}'")
             listing = folder / "list.txt"
             listing.write_text("\n".join(names) + "\n", encoding="utf-8")
             rough = folder / "concat.mp4"
@@ -176,28 +215,30 @@ def render_timeline(shots: list, profile: dict, output: Path, *,
                    "-map", "0:v:0", "-map", "1:a:0", "-c:v", "copy", "-c:a", "aac",
                    "-shortest", "-movflags", "+faststart", tmp_out)
             else:
-                with rough.open("rb") as src, tmp_out.open("xb") as dst:
-                    shutil.copyfileobj(src, dst)
-        _verify_output(tmp_out)
-        os.replace(tmp_out, output)
-    except Exception:
-        if tmp_out.exists():
-            tmp_out.unlink()
-        raise
-    mapping = {
-        "schema": 1,
-        "project_id": output.parent.name,
-        "revision": 1,
-        "render_id": output.stem,
-        "fps_num": prof["fps_num"],
-        "fps_den": prof["fps_den"],
-        "size": prof["size"],
-        "segments": segments,
-        "reused_parts": reused_parts,
-        "output": str(output),
-    }
-    map_path = output.with_name(output.stem + "_map.json")
-    map_path.write_text(json.dumps(mapping, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+                tmp_out = rough
+            _verify_output(tmp_out)
+            mapping = {
+                "schema": 1,
+                "project_id": project_id or output.parent.name,
+                "revision": revision,
+                "render_id": output.stem,
+                "fps_num": prof["fps_num"],
+                "fps_den": prof["fps_den"],
+                "size": prof["size"],
+                "segments": segments,
+                "reused_parts": reused_parts,
+                "output": str(output),
+            }
+            tmp_map = folder / "map.json"
+            tmp_map.write_text(json.dumps(mapping, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+            _publish(tmp_map, map_path)
+            try:
+                _publish(tmp_out, output)
+            except OSError:
+                map_path.unlink(missing_ok=True)
+                raise
+    except (OSError, subprocess.CalledProcessError) as exc:
+        raise RenderError(f"渲染或发布失败：{exc}") from exc
     print(output)
     return mapping
 

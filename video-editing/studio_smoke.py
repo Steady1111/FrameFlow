@@ -3,6 +3,7 @@ import os
 import shutil
 import subprocess
 import threading
+import tempfile
 from pathlib import Path
 
 from playwright.sync_api import sync_playwright
@@ -12,11 +13,9 @@ from ridecut.studio import server
 
 
 def main():
-    base_dir = Path(__file__).resolve().parent.parent / 'FrameFlowFiles' / 'smoke-browser'
-    if base_dir.exists():
-        close_logging()
-        shutil.rmtree(base_dir, ignore_errors=True)
-    base_dir.mkdir(parents=True, exist_ok=True)
+    parent = Path(__file__).resolve().parent.parent / 'FrameFlowFiles'
+    parent.mkdir(exist_ok=True)
+    base_dir = Path(tempfile.mkdtemp(prefix='smoke-browser-', dir=parent))
     try:
         with server(0) as http, sync_playwright() as pw:
             threading.Thread(target=http.serve_forever, daemon=True).start()
@@ -65,7 +64,7 @@ def run_smoke(p, http, base):
 
     def done():
         try:
-            p.wait_for_selector('#busy', state='visible', timeout=3000)
+            p.wait_for_selector('#busy', state='visible', timeout=400)
         except Exception:
             pass
         p.wait_for_selector('#busy', state='hidden', timeout=120000)
@@ -178,9 +177,12 @@ def run_smoke(p, http, base):
     assert '附近补找' in p.inner_text('#findList')
     # 草稿序列拖拽排序走同一 move 接口
     rev_before = p.inner_text('#draftInfo')
+    moved = p.locator('#draftTrack button').nth(1).inner_text().split()[0]
     p.locator('#draftTrack button').nth(1).drag_to(p.locator('#draftTrack button').nth(0))
     done()
     assert p.inner_text('#draftInfo') != rev_before
+    assert p.locator('#draftTrack .selected').inner_text().split()[0] == moved
+    assert p.locator('#draftVideo').is_visible()
     p.locator('#draftTrack button').first.click()
     rev_before = p.inner_text('#draftInfo')
     p.locator('#findList .bar button.lime').first.click()

@@ -151,12 +151,7 @@ def main():
             if result['selects']['report']['failed_assets'] or result['selects']['report']['ingest_failed_assets']:
                 parser.exit(EXIT_PARTIAL, '部分素材失败，详见 analysis_report.json\n')
         elif args.cmd == 'edit':
-            from .draft import apply_edit
-            from .draft_store import load_draft, record_change, save_draft
-            from .common import InvalidInputError
-            current = load_draft(args.work)
-            if current is None:
-                raise InvalidInputError('未找到草稿，请先执行 rough')
+            from .draft_store import edit_draft
             op = args.operation
             us = lambda v: None if v is None else round(v * 1_000_000)
             params = {}
@@ -172,9 +167,7 @@ def main():
             elif op == 'insert':
                 params.update(asset_id=args.asset, in_us=us(args.in_sec),
                               out_us=us(args.out_sec), after=args.after, before=args.before)
-            updated = apply_edit(current, op, expected_revision=args.revision, **params)
-            record_change(args.work, current, updated)
-            save_draft(args.work, updated)
+            updated = edit_draft(args.work, op, args.revision, params)
             print(json.dumps({'revision': updated['revision'], 'clips': len(updated['clips'])},
                              ensure_ascii=False))
         elif args.cmd in ('undo', 'redo'):

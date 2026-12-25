@@ -197,18 +197,11 @@ class Project:
                                   reason=c.get('reason', '')))
             return dict(draft=draft, items=items)
         if cmd == 'edit':
-            from .draft import apply_edit
-            from .draft_store import load_draft, record_change, save_draft
+            from .draft_store import edit_draft
             work = path(data['work'])
-            current = load_draft(work)
-            if current is None:
-                raise ValueError('未找到草稿，请先一键生成粗剪')
             params = {k: v for k, v in data.items()
-                      if k not in ('work', 'revision', 'operation', 'folder')}
-            updated = apply_edit(current, data['operation'],
-                                 expected_revision=data.get('revision'), **params)
-            record_change(work, current, updated)
-            save_draft(work, updated)
+                      if k in ('clip_id', 'asset_id', 'in_us', 'out_us', 'before', 'after', 'reason')}
+            updated = edit_draft(work, data['operation'], data.get('revision'), params)
             return dict(draft=updated, revision=updated['revision'])
         if cmd in ('undo', 'redo'):
             from .draft_store import redo as do_redo, undo as do_undo
@@ -221,6 +214,7 @@ class Project:
         if cmd == 'export_draft':
             from .pipeline import run_export
             result = run_export(path(data['work']), path(data['output']),
+                                expected_revision=data.get('revision'),
                                 fps=data.get('fps'), size=data.get('size'),
                                 audio_mode=data.get('audio', 'keep'),
                                 vcodec=data.get('codec', 'auto'))

@@ -140,8 +140,11 @@ def apply_edit(draft: dict, operation: str, *, expected_revision: int | None = N
 
 def clips_to_shots(draft: dict, assets_by_id: dict[str, dict], roots_map: dict):
     """把草稿镜头解析为渲染用 Shot，逐项校验原片存在与时长范围。"""
+    from .catalog import file_fingerprint
+    from .common import DependencyError
     from .contracts import Shot
     shots = []
+    verified = set()
     for i, c in enumerate(draft['clips'], 1):
         aid = c['asset_id']
         asset = assets_by_id.get(aid)
@@ -150,11 +153,16 @@ def clips_to_shots(draft: dict, assets_by_id: dict[str, dict], roots_map: dict):
         check_range(c['in_us'], c['out_us'], asset['duration_us'], f'第 {i} 个镜头')
         base = roots_map.get(asset['root_id'])
         if base is None:
-            raise InvalidInputError(f'素材根目录缺失：{asset["root_id"]}')
-        source = base / asset['relpath']
+            raise DependencyError(f'素材根目录缺失：{asset["root_id"]}')
+        source = (base / asset['relpath']).resolve()
+        if not source.is_relative_to(base.resolve()):
+            raise InvalidInputError(f'原片路径超出素材目录：{source}')
         if not source.is_file():
-            from .common import DependencyError
             raise DependencyError(f'原片缺失或离线：{source}')
+        if aid not in verified and asset.get('fingerprint'):
+            if file_fingerprint(source) != asset['fingerprint']:
+                raise DependencyError(f'原片与索引不一致，请核对素材并重新登记：{source}')
+            verified.add(aid)
         shots.append(Shot(asset_id=aid, relpath=asset['relpath'], source=source,
                           in_us=c['in_us'], out_us=c['out_us'],
                           clip_id=c['clip_id'], reason=c.get('reason', '')))
