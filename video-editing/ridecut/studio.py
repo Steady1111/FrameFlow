@@ -10,6 +10,7 @@ import subprocess
 import sys
 import threading
 import webbrowser
+from datetime import datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -23,6 +24,7 @@ from .render import render_timeline
 
 WEB = Path(__file__).parent / 'web'
 DEFAULT = WEB.parents[1] / 'templates' / 'club.json'
+WORK_ROOT = WEB.resolve().parents[2] / 'FrameFlowFiles' / 'FrameFlowWork'
 
 
 def choose(kind):
@@ -62,15 +64,20 @@ class Project:
         self.files[key] = file
         return 'media/' + key
 
+    def preview_response(self, file, mapping):
+        return dict(preview=self.expose(file), revision=mapping['revision'],
+                    segments=mapping['segments'], fps_num=mapping['fps_num'],
+                    fps_den=mapping['fps_den'])
+
     def selects(self, data):
         from .pipeline import run_selects
         from .catalog import project_root
         work = path(data['work'])
         if data.get('source'):
             src = path(data['source'])
-            if not src.is_dir() or work.is_relative_to(src):
-                raise ValueError('请选择素材文件夹，并将工作目录放在素材之外')
-            ingest(src, work, data.get('resume', True))
+            stats = ingest(src, work, data.get('resume', True))
+            if src.is_file() and stats['failed']:
+                raise ValueError('无法读取所选视频，请检查原片或重新选择')
         config = path(data['config']) if data.get('config') else None
         if config and not config.is_file():
             raise ValueError('配置文件不存在')
@@ -198,6 +205,17 @@ class Project:
         return dict(items=items, folder=str(folder), boards=list(boards.values()))
 
     def execute(self, cmd, data):
+        if cmd == 'new_work':
+            base = WORK_ROOT.resolve()
+            if data.get('source'):
+                src = path(data['source'])
+                if not src.exists():
+                    raise ValueError('素材已离线，请重新选择视频或文件夹')
+                if base.is_relative_to(src.parent if src.is_file() else src):
+                    raise ValueError('默认工作目录位于素材目录内，请另选素材以外的工作目录')
+            work = base / (datetime.now().strftime('%Y%m%d-%H%M%S-') + secrets.token_hex(5))
+            work.mkdir(parents=True)
+            return dict(work=str(work))
         from .__main__ import brief
         from .ffenv import apply as apply_env, environment_report, save_tools
         if cmd == 'env':
@@ -219,6 +237,10 @@ class Project:
             from .catalog import open_catalog, relocate_root
             with closing(open_catalog(path(data['work']))) as db:
                 return relocate_root(db, data['root_id'], path(data['path']))
+        if cmd == 'preview_draft':
+            from .pipeline import preview_draft
+            work = path(data.get('work') or '')
+            return self.preview_response(*preview_draft(work, data.get('revision')))
         if cmd == 'rough':
             from .pipeline import run_rough
             prof = {}
@@ -227,12 +249,12 @@ class Project:
             if data.get('fps'):
                 prof['fps_num'], prof['fps_den'] = int(data['fps']), 1
             result = run_rough(path(data['work']),
+                               config_path=path(data['config']) if data.get('config') else None,
                                target_seconds=data.get('target_seconds'),
                                template_path=path(data['template']) if data.get('template') else None,
                                profile=prof or None)
-            preview = result['report'].get('preview')
-            return dict(draft=result['draft'], report=result['report'],
-                        preview=self.expose(Path(preview)) if preview and Path(preview).is_file() else None)
+            playback = self.preview_response(Path(result['report']['preview']), result['preview'])
+            return dict(draft=result['draft'], report=result['report'], **playback)
         if cmd == 'draft':
             from .catalog import get_media, get_roots_map, open_catalog
             from .draft_store import load_draft

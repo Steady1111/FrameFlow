@@ -41,6 +41,14 @@ class EditGuardTests(unittest.TestCase):
         self.assertFalse(draft_store.history_file(self.work).exists())
         self.assertFalse((self.work / 'drafts' / 'r002.json').exists())
 
+    def test_locked_replace_requires_unlock(self):
+        self.draft['clips'][0]['locked'] = True
+        draft_store.save_draft(self.work, self.draft)
+        with self.assertRaisesRegex(InvalidInputError, '锁定'):
+            self.edit(operation='replace', revision=1, asset_id=self.other,
+                      in_us=0, out_us=1_000_000)
+        self.assert_unchanged()
+
     def test_revision_required(self):
         for data in ({}, {'revision': None}, {'revision': True}):
             with self.assertRaises(InvalidInputError):

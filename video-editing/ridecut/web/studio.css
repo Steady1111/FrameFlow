@@ -73,3 +73,37 @@ header{justify-content:flex-start}header #save{max-width:none}#caption{max-width
 #draftBox.peek :is(#useOriginal,#addOriginal){display:none}
 #draftBox.peek{padding-top:55px}
 #draftBox:has(#originalPane:not([hidden]))>:is(.bar,label,button:not(.close)){display:none}
+
+/* 初次打开只展示导入与继续审片，手动剪辑保留原有布局。 */
+.start{display:grid;grid-template-rows:auto minmax(460px,1fr) 34px}
+.start header{padding:14px 4vw;flex-wrap:wrap}
+.start :is(.library,.inspector,.timeline,.viewer>.bar,#check,#export,#oneClick,#project,.divider,[data-dialog="assistant"]){display:none}
+.start main{display:block;padding:0}
+.start .viewer{height:100%;padding:0;border-radius:0}
+.start .stage{border-radius:0}
+.start #empty{display:grid;place-items:start center;padding:0;background-position:center 65%}
+.welcome{padding:clamp(36px,10vh,140px) 18px 0}
+.journey{color:var(--lime);font-size:12px;letter-spacing:1px}
+#empty h1{font-weight:650;font-size:clamp(32px,4vw,60px);margin-top:18px}
+#empty p{font-size:15px;margin:10px auto 28px;color:#eef4ef}
+#empty button{margin:4px}
+#oneClickModal{margin:22px 0 4px;padding:13px}
+#advancedImport summary,#exportSettings summary{padding:11px 0;color:#c4c8cd}
+#importer .bar{flex-wrap:wrap}
+#draftBox #draftVideo{height:clamp(190px,49vh,550px)}
+#draftBox:has(#originalPane:not([hidden])) #draftVideo,
+#draftBox:has(#adjustPanel:not([hidden])) #draftVideo{height:clamp(155px,29vh,320px)}
+.reviewActions{margin:14px 0}
+#adjustPanel{padding:14px;margin-top:8px;background:#141619}
+#adjustPanel .bar,#exportSettings .bar{flex-wrap:wrap}
+#draftBox.peek :is(#adjustPanel,#exportSettings),
+#draftBox:has(#originalPane:not([hidden])) :is(#adjustPanel,#exportSettings){display:none}
+#draftCaption{display:block;color:#c5cbd2;margin:6px 0}
+#exportSettings{border-top:1px solid var(--line)}
+@media(max-width:680px){
+  .start .brand{width:auto;margin-right:auto}
+  .start header{justify-content:center}
+  .journey{letter-spacing:0;font-size:11px}
+  #draftBox{padding:16px}
+  #draftBox #draftVideo{height:30vh}
+}

@@ -76,6 +76,7 @@ action('ingest',async()=>{
 });
 async function importMedia(cmd,ref){
   const r=await api(cmd,{...fields('source','work','folder','step','config'),ref,force:$('force').checked,resume:$('resume').checked,verbose:$('verbose').checked},cmd==='open'?'正在打开':cmd==='selects'?'自动拉片 · 分析并合成审片串片':'正在生成候选拼图');
+  document.body.classList.remove('start');
   if(ref)reference=r;
   else{
     $('music').value='';$('output').value='';
@@ -286,15 +287,17 @@ function resetDraftVideo(){
   $('draftCaption').textContent='';
 }
 $('draftBox').addEventListener('close',resetDraftVideo);
-function previewClip(){
+function previewClip(at){
   resetDraftVideo();
+  $('adjustPanel').hidden=false;$('playDraft').hidden=false;
+  $('playDraft').textContent='返回整片';
   const {draft,items,pos}=draftState,c=draft.clips[pos],item=items[pos];
   if(!item?.url){notify('原片缺失或离线：'+(item?.relpath||c.asset_id));return}
   const v=draftVideo,start=c.in_us/1e6,end=c.out_us/1e6;
   $('video').pause();
   $('draftCaption').textContent='当前镜头 '+c.clip_id+' · '+tc(c.in_us)+' – '+tc(c.out_us);
   v.hidden=false;
-  v.onloadedmetadata=()=>{v.currentTime=start;v.play().catch(()=>{})};
+  v.onloadedmetadata=()=>{v.currentTime=at==null?start:at/1e6;v.play().catch(()=>{})};
   v.ontimeupdate=()=>{
     if(v.currentTime>=end){v.pause();if(v.currentTime>end)v.currentTime=end}
     else if(v.currentTime<start-0.001)v.currentTime=start;
@@ -304,7 +307,14 @@ function previewClip(){
 async function loadDraft(work,keepPos=-1){
   const r=await api('draft',{work},'正在读取草稿');
   resetDraftVideo();
-  if(work!==draftState.work){
+  $('adjustPanel').hidden=true;$('playDraft').hidden=true;
+  $('resumeDraft').hidden=!r.draft;
+  $('resumeDraft').title=work;
+  if(work!==draftState.work||!draftState.draft){
+    if(r.draft){
+      $('draftSize').value=r.draft.profile.size.join('×');
+      $('draftFps').value=String(r.draft.profile.fps_num);
+    }
     $('findList').replaceChildren();$('findList').hidden=true;$('draftOutput').value='';
   }
   draftState={draft:r.draft,items:r.items||[],work,pos:-1};
@@ -314,11 +324,69 @@ async function loadDraft(work,keepPos=-1){
   renderDraft();
   cards();
 }
-document.getElementById('openDraft').addEventListener('click',()=>{
-  const w=workDir()||localStorage.getItem('ff.work')||'';
-  if(w){if(!workDir())$('work').value=w;loadDraft(w).catch(()=>{});}
+$('resumeDraft').hidden=!localStorage.getItem('ff.work');
+async function resumeReview(){
+  const work=workDir()||localStorage.getItem('ff.work');
+  if(!work){$('projectBox').showModal();renderRecent();return}
+  await loadDraft(work);
+  $('draftBox').showModal();
+  if(draftState.draft?.clips.length)await playWhole();
+}
+action('openDraft',resumeReview);
+action('resumeDraft',resumeReview);
+
+function currentAnchor(){
+  const {draft,pos,playback}=draftState;
+  const us=Math.max(0,Math.round((draftVideo.currentTime||0)*1e6));
+  if(pos>=0){
+    const c=draft.clips[pos];
+    return [pos,Math.max(c.in_us,Math.min(us,c.out_us-1))];
+  }
+  if(!playback)return anchorAt(draft,us);
+  const frame=Math.floor(draftVideo.currentTime*playback.fps_num/playback.fps_den);
+  const seg=playback.segments.find(s=>frame<s.end_frame)||playback.segments.at(-1);
+  const i=draft.clips.findIndex(c=>c.clip_id===seg.clip_id);
+  if(i<0)throw Error('当前预览与草稿不一致，请重新打开');
+  const offset=Math.round(Math.max(0,frame-seg.first_frame)*1e6*playback.fps_den/playback.fps_num);
+  return [i,Math.min(draft.clips[i].out_us-1,seg.src_in_us+offset)];
+}
+async function playWhole(result=null,focusId=null){
+  const state=draftState;
+  if(!state.draft?.clips.length)return;
+  const candidate=result?.report?.saved_as==='candidate';
+  resetDraftVideo();$('video').pause();
+  state.pos=-1;state.playback=null;
+  $('adjustPanel').hidden=true;$('findList').hidden=true;
+  $('exportSettings').open=false;
+  renderDraft();
+  $('playDraft').hidden=false;
+  $('playDraft').textContent='重试预览';
+  $('draftCaption').textContent='预览不可用时可重试，或点击「调整这里」检查镜头。';
+  const r=result||await api('preview_draft',{work:state.work,revision:state.draft.revision},'正在准备整片预览');
+  if(state!==draftState||!$('draftBox').open)return;
+  if(!candidate&&r.revision!==state.draft.revision)throw Error('草稿已更新，请重新打开');
+  state.playback=r;
+  if(candidate){
+    draftVideo.dataset.candidate='1';
+    for(const id of ['original','adjustHere','draftExport','draftUndo','draftRedo'])$(id).disabled=true;
+  }
+  $('playDraft').hidden=!candidate;
+  $('playDraft').textContent=candidate?'返回已保存的草稿':'返回整片';
+  $('draftCaption').textContent=candidate?'候选稿试看 · 已保存的草稿保持不变。返回草稿后可编辑和导出。':'正在审片 · 播放到想改的地方，点「看原片」或「调整这里」。';
+  const seg=r.segments.find(s=>s.clip_id===focusId);
+  draftVideo.hidden=false;
+  draftVideo.onloadedmetadata=()=>{
+    if(seg)draftVideo.currentTime=seg.first_frame*r.fps_den/r.fps_num;
+    draftVideo.play().catch(()=>{});
+  };
+  draftVideo.src=r.preview;
+}
+action('playDraft',()=>playWhole(null,draftState.draft?.clips[draftState.pos]?.clip_id));
+action('adjustHere',()=>{
+  const [i,at]=currentAnchor();
+  $('adjustPanel').hidden=false;draftState.pos=i;renderDraft();previewClip(at);
+  $('draftTrack').children[i].scrollIntoView({block:'nearest',inline:'center'});
 });
-if(!$('work').value) $('work').value=localStorage.getItem('ff.work')||'';
 function renderDraft(){
   const d=draftState.draft,box=$('draftTrack');box.replaceChildren();
   $('draftInfo').textContent=d?('草稿修订 r'+d.revision+' · '+d.clips.length+' 段 · '+
@@ -326,13 +394,9 @@ function renderDraft(){
     ' @'+d.profile.fps_num+'fps'):'尚未生成草稿，请先点击「一键生成粗剪」。';
   $('original').disabled=!d?.clips.length;
   $('draftUndo').disabled=!d;$('draftRedo').disabled=!d;
-  $('draftExport').disabled=!d;$('draftFind').disabled=!d;$('draftSave').disabled=!d;
+  $('draftExport').disabled=$('draftFind').disabled=$('adjustHere').disabled=!d?.clips.length;
   $('draftEditor').hidden=draftState.pos<0;
-  if(d){
-    $('draftSize').value=d.profile.size.join('×');
-    $('draftFps').value=String(d.profile.fps_num);
-  }
-  if(!d)return;
+  if(!d||$('adjustPanel').hidden)return;
   d.clips.forEach((c,i)=>{
     const b=document.createElement('button');b.className='thumb'+(draftState.pos===i?' selected':'');
     const item=draftState.items[i]||{};
@@ -363,6 +427,7 @@ function renderDraft(){
   $('dRight').disabled=!valid||draftState.pos>=d.clips.length-1;
   if(!valid){draftState.pos=-1;$('draftEditor').hidden=true;return}
   const c=d.clips[draftState.pos],item=draftState.items[draftState.pos]||{};
+  $('dLock').textContent=c.locked?'解锁':'锁定';
   $('draftEditor').hidden=false;
   $('draftClipInfo').textContent=(c.clip_id||'')+' · '+(item.relpath||'')+' · 原片 '+tc(c.in_us)+' - '+tc(c.out_us)+' · '+(c.reason||'');
   $('dIn').value=0;$('dOut').value=((c.out_us-c.in_us)/1e6).toFixed(3);
@@ -372,8 +437,13 @@ async function draftOp(op,extra={}){
   if(!draftState.draft)throw Error('请先一键生成粗剪');
   const r=await api('edit',{work:draftState.work,revision:draftState.draft.revision,operation:op,...extra},'正在保存编辑');
   const id=extra.clip_id||draftState.draft.clips[draftState.pos]?.clip_id;
-  await loadDraft(draftState.work,r.draft.clips.findIndex(c=>c.clip_id===id));
-  if(draftState.pos>=0&&$('draftBox').open)previewClip();
+  const fromOriginal=!!strip;
+  const updatedPos=r.draft.clips.findIndex(c=>c.clip_id===id);
+  await loadDraft(draftState.work,updatedPos);
+  if($('draftBox').open){
+    if(fromOriginal||updatedPos<0)await playWhole(null,id);
+    else{$('adjustPanel').hidden=false;renderDraft();previewClip()}
+  }
   notify('已保存修订 r'+r.revision);
 }
 async function replaceOrInsert(item,mode){
@@ -381,6 +451,7 @@ async function replaceOrInsert(item,mode){
   if(draftState.pos<0||draftState.pos>=draftState.draft.clips.length)
     throw Error('请先在「草稿审片」里点选一个当前镜头');
   const cur=draftState.draft.clips[draftState.pos];
+  if(mode==='replace'&&cur.locked)throw Error('请先解锁当前镜头再替换');
   const s=Number(item.start_us??Math.round(item.start*1e6));
   const e=Number(item.end_us??(s+Math.round(item.length*1e6)));
   if(mode==='replace'){
@@ -389,31 +460,39 @@ async function replaceOrInsert(item,mode){
     await draftOp('insert',{asset_id:item.asset_id,in_us:s,out_us:e,after:cur.clip_id,reason:'手动插入镜头'});
   }
 }
+async function ensureWork(){
+  if(!workDir()){
+    const r=await api('new_work',fields('source'),'正在创建本地项目');
+    $('work').value=r.work;
+  }
+  return workDir();
+}
 async function runOneClick(){
-  const work=workDir(),src=$('source').value.trim();
-  if(!work)throw Error('请填写工作目录（必须位于素材目录之外）');
+  const src=$('source').value.trim();
+  if(!src&&!workDir()){
+    if(!$('importer').open)$('importer').showModal();
+    $('source').focus();throw Error('请选择视频或素材文件夹');
+  }
+  const work=await ensureWork();
   if(src){
+    save();
     const r=await api('selects',{source:src,work,resume:$('resume').checked,
       config:$('config').value,force:$('force').checked,verbose:$('verbose').checked},
       '正在扫描素材 → 分析画面 → 排除重复镜头 → 生成精选串片');
+    // 自动粗剪与手动序列分开保存，避免旧镜头编号套用到新素材。
     source=r;source.map=new Map(r.items.map(item=>[item.id,item]));
+    clips=[];past=[];future=[];pos=-1;draw();
     $('folder').value=r.folder;localStorage.setItem('lastFolder',r.folder);
     viewTab(false);
     notify('精选完成：'+r.report.selected_duration_s+' / '+r.report.total_duration_s+' 秒 · 缓存 '+r.report.cached_assets+' 个');
   }
-  const r=await api('rough',{work,target_seconds:Number($('targetSeconds').value)||600,
+  const r=await api('rough',{work,config:$('config').value.trim(),target_seconds:Number($('targetSeconds').value)||600,
     size:$('size').value.split('×').map(Number),fps:Number($('fps').value)||60,
     template:$('roughTemplate').value.trim()},'正在编排三段式粗剪 → 生成预览');
   await loadDraft(work);
   if($('importer').open)$('importer').close();
   $('draftBox').showModal();
-  if(r.preview){
-    $('video').pause();
-    $('draftCaption').textContent=r.report.saved_as==='candidate'
-      ?'正在预览候选稿。下方编辑和导出仍使用已保存的原稿。':'自动粗剪预览 · '+r.report.duration_s+' 秒';
-    if(r.report.saved_as==='candidate')draftVideo.dataset.candidate='1';
-    draftVideo.hidden=false;draftVideo.src=r.preview;draftVideo.play().catch(()=>{});
-  }
+  await playWhole(r);
   if(r.report.saved_as==='candidate')
     notify('检测到已有草稿（未覆盖）：本次自动编排另存为候选稿，预览为候选稿效果');
   else
@@ -443,13 +522,13 @@ api('env',{},'正在检查运行环境').then(r=>{
 }).catch(()=>{});
 action('draftUndo',async()=>{
   const r=await api('undo',{work:draftState.work,revision:draftState.draft.revision},'正在撤销');
-  await loadDraft(draftState.work);notify('已撤销至修订 r'+r.revision);
+  await loadDraft(draftState.work);await playWhole();notify('已撤销至修订 r'+r.revision);
 });
 action('draftRedo',async()=>{
   const r=await api('redo',{work:draftState.work,revision:draftState.draft.revision},'正在重做');
-  await loadDraft(draftState.work);notify('已重做至修订 r'+r.revision);
+  await loadDraft(draftState.work);await playWhole();notify('已重做至修订 r'+r.revision);
 });
-action('draftSave',async()=>{await loadDraft(draftState.work);notify('草稿已保存于工作目录')});
+
 action('dTrim',async()=>{
   const c=draftState.draft.clips[draftState.pos];
   const start=$('dIn').valueAsNumber,end=$('dOut').valueAsNumber;
@@ -545,6 +624,7 @@ function renderRecent(){
 async function openProject(work){
   work=String(work||'').trim();
   if(!work)throw Error('请填写工作目录');
+  if(work!==workDir())$('source').value='';
   if(workDir()!==work)$('work').value=work;
   $('projWork').value=work;
   await loadDraft(work);
@@ -657,7 +737,7 @@ async function browseAt(at){
     image.onerror=()=>{image.remove();b.prepend('点击试看')};
     const label=document.createElement('span');label.textContent=time(item.start_us/1e6);
     b.append(image,label);row.append(b);
-    b.onclick=()=>previewOriginal(item);
+    b.onclick=()=>{if(request===stripRequest)previewOriginal(item)};
     if(item.index===r.center)b.classList.add('selected');
   }
   const selected=row.querySelector('.selected');
@@ -667,6 +747,7 @@ async function browseAt(at){
 $('scrub').oninput=()=>{
   clearTimeout(scrubTimer);
   const at=Number($('scrub').value);
+  stripRequest++;strip.choice=null;$('useOriginal').disabled=$('addOriginal').disabled=true;
   $('originalInfo').textContent=strip.name+' · '+tc(at);
   scrubTimer=setTimeout(()=>browseAt(at),120);
 };
@@ -674,10 +755,10 @@ action('original',async()=>{
   if(strip){$('backDraft').click();return}
   if(draftVideo.dataset.candidate)throw Error('正在看候选稿，请先在已保存的草稿中点选镜头');
   const {draft,items,pos}=draftState;
-  const us=Math.max(0,Math.round((draftVideo.currentTime||0)*1e6));
-  const [i,at]=pos<0?anchorAt(draft,us):[pos,Math.max(draft.clips[pos].in_us,Math.min(us,draft.clips[pos].out_us-1))];
+  const [i,at]=currentAnchor();
   if(!items[i]?.url)throw Error('原片离线，请先在项目管理中重新定位');
   draftState.pos=i;
+  $('useOriginal').disabled=$('addOriginal').disabled=true;
   strip={url:items[i].url,clip:draft.clips[i],name:items[i].relpath,
          previous:draftVideo.getAttribute('src'),previousTime:draftVideo.currentTime,previousPos:pos,
          caption:$('draftCaption').textContent};
@@ -718,6 +799,8 @@ async function peekFile(){
 }
 $('pickOriginal').onchange=peekFile;
 action('peek',async()=>{
+  if(!$('source').value.trim())throw Error('请选择视频或素材文件夹');
+  await ensureWork();
   const r=await api('browse',fields('source','work'),'正在查找视频');
   resetDraftVideo();$('video').pause();
   $('draftBox').classList.add('peek');

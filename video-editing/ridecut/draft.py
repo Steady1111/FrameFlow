@@ -102,6 +102,8 @@ def apply_edit(draft: dict, operation: str, *, expected_revision: int | None = N
     elif operation == 'replace':
         cid = check_id(params.get('clip_id'), 'clip_id')
         idx, old = _find(clips, cid)
+        if old.get('locked'):
+            raise InvalidInputError('当前镜头已锁定，请先解锁再替换')
         check_id(params.get('asset_id'), 'asset_id')
         start, end = check_range(params.get('in_us'), params.get('out_us'), 10**15, cid)
         excluded.append({'clip_id': old['clip_id'], 'asset_id': old['asset_id'],

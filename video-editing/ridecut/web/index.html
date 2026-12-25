@@ -1,13 +1,18 @@
 <!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>FrameFlow · 剪辑工作台</title><link rel="stylesheet" href="studio.css">
-<header><b class="brand"><i></i>FrameFlow</b><span class="divider"></span><span id="project">新建剪辑</span><small class="grow" id="save"></small>
-<button data-dialog="projectBox" id="openProjectBox">项目管理</button><button data-dialog="assistant">✦　AI 辅助</button><button id="envCheck">环境自检</button><button id="openDraft" data-dialog="draftBox">草稿审片</button><button id="oneClick" class="lime">⚡ 一键生成粗剪</button><button id="check">校验剪辑单</button><button id="export">导出成片　↗</button></header>
+<body class="start"><header><b class="brand"><i></i>FrameFlow</b><span class="divider"></span><span id="project">新建剪辑</span><small class="grow" id="save"></small>
+<button data-dialog="projectBox" id="openProjectBox">项目管理</button><button data-dialog="assistant">✦　AI 辅助</button><button id="envCheck">环境自检</button><button id="openDraft">打开草稿</button><button id="oneClick" class="lime">⚡ 一键生成粗剪</button><button id="check">校验剪辑单</button><button id="export">导出成片　↗</button></header>
 <main>
 <section class="library"><div class="bar"><button id="raw" class="active">素材</button><button id="ref">参考片</button><span class="grow"></span><button data-dialog="importer" class="add">＋ 导入</button></div>
 <input type="search" id="search" placeholder="搜索文件名或 #编号"><div class="bar meta"><span id="total">0 个候选</span><button id="boards">查看拼图</button></div>
 <select id="filter" hidden><option value="">全部镜头</option><option value="selected">已选</option><option value="review">待复核</option><option value="rejected">已排除</option></select><button id="reel" hidden>播放审片串片</button><div id="cards"></div><div class="bar" id="pages" hidden><button id="prev">←</button><small id="page"></small><button id="next">→</button></div></section>
 <section class="viewer"><div class="bar"><strong id="screen">预览监视器</strong><small id="format">16:9 · 1080P</small></div>
-<div class="stage"><div id="empty"><h1>从一段旅程开始</h1><p>导入本地视频，浏览镜头，拼出你的故事。</p><button class="lime" data-dialog="importer">＋　导入素材</button></div>
+<div class="stage"><div id="empty"><div class="welcome">
+<div class="journey">01　导入素材　 ───　 02　审片　 ───　 03　导出</div>
+<h1>从一段旅程开始</h1><p>选好素材，先看一版粗剪。想换哪个画面，播放到那里再改。</p>
+<button class="lime" data-dialog="importer">＋　导入素材</button>
+<button id="resumeDraft" hidden>继续审片</button>
+</div></div>
 <video id="video" controls playsinline hidden></video></div>
 <div class="bar tools"><span class="grow" id="caption">选择左侧镜头即可预览</span><button id="play">▶　预览整片</button></div></section>
 <section class="inspector"><div class="bar"><strong>镜头调整</strong><small id="number"></small></div>
@@ -20,21 +25,23 @@
 <div class="bar"><button id="reset">恢复整段</button><button class="lime" id="apply">应用并预览</button></div>
 <div class="bar"><button id="left">← 前移</button><button id="right">后移 →</button><button id="remove">移除</button></div></div>
 <hr><label>画幅与分辨率<select id="size"><option>1920×1080</option><option>1080×1920</option><option>1280×720</option><option>720×1280</option></select></label>
-<div class="bar"><select id="fps" aria-label="帧率"><option value="30">30 FPS</option><option value="60">60 FPS</option></select><select id="audio" aria-label="声音"><option value="keep">保留原声</option><option value="mute">静音</option></select></div><button class="full" data-dialog="planBox">剪辑单 · 导入 / 保存</button></section>
+<div class="bar"><select id="fps" aria-label="帧率"><option value="30">30 FPS</option><option value="60" selected>60 FPS</option></select><select id="audio" aria-label="声音"><option value="keep">保留原声</option><option value="mute">静音</option></select></div><button class="full" data-dialog="planBox">剪辑单 · 导入 / 保存</button></section>
 </main>
 <section class="timeline"><div class="bar"><strong>剪辑序列</strong><small id="summary" class="grow"></small><button id="undo">↶ 撤销</button><button id="redo">↷ 重做</button><button id="clear">清空</button></div>
 <div id="track"></div></section>
 <footer><span><em>●</em>　本地工作台</span><span id="status" role="status">就绪</span></footer>
-<dialog id="importer"><h2>导入本地素材</h2><p>原片留在本机。每次扫描会生成独立的候选目录。</p>
+<dialog id="importer"><h2>导入本地素材</h2><p>选择视频或文件夹，原片保留在本机。</p>
 <label>素材路径<input id="source" placeholder="选择视频文件或素材文件夹"></label><div class="bar"><button data-file="source">选择视频</button><button data-dir="source">选择文件夹</button></div>
-<label>工作目录<input id="work" placeholder="例如 ..\FrameFlowFiles\FrameFlowWork\trip01"></label><div class="bar"><button data-dir="work">选择工作目录</button><button id="peek">先看原片</button></div>
+<label>项目保存位置（可选）<input id="work" placeholder="留空自动新建本地项目"></label><div class="bar"><button data-dir="work">选择工作目录</button><button id="peek">先看原片</button></div>
+<button class="lime full" id="oneClickModal">一键生成粗剪　→</button>
+<details id="advancedImport"><summary>更多选项与手动剪辑</summary>
 <div class="bar"><label>粗剪模板（可选，默认俱乐部三段式）<input id="roughTemplate" placeholder="默认 templates/club.json"></label><button data-file="roughTemplate">选择模板</button></div>
 <label>候选间隔（秒）<input type="number" id="step" min=".5" max="60" step=".5" value="3"></label>
 <label>粗剪目标时长（秒）<input type="number" id="targetSeconds" min="1" step="1" value="600"></label>
 <details><summary>素材索引与恢复</summary><p>文件夹可先登记到 SQLite。扫描会独立生成候选图。</p>
 <label><input type="checkbox" id="resume" checked> 复用已登记素材</label><button id="ingest">登记素材文件夹</button><p id="stats"></p></details>
 <details><summary>自动拉片选项</summary><p>选择素材文件夹自动登记并分析。已有索引可留空素材路径。重新分析会更新工作目录内的审片结果。</p><input id="config" placeholder="可选配置文件，默认读取工作目录 config.json"><button data-file="config">选择配置</button><label><input type="checkbox" id="force"> 忽略分析缓存</label><label><input type="checkbox" id="verbose"> 详细日志</label></details><details id="restore"><summary>打开已有候选目录</summary><input id="folder" placeholder="包含 index.json 的目录"><div class="bar"><button data-dir="folder">浏览</button><button id="openRef">打开参考片</button><button id="open">打开素材</button></div></details>
-<div class="bar bottom"><button id="reference">扫描为参考片</button><button id="scan">手动扫描</button><button class="lime" id="selects">自动拉片 →</button><button class="lime" id="oneClickModal">⚡ 一键生成粗剪</button></div></dialog>
+<div class="bar bottom"><button id="reference">扫描为参考片</button><button id="scan">手动扫描</button><button id="selects">自动拉片 →</button></div></details></dialog>
 <dialog id="assistant"><h2>AI 辅助选片</h2><p>在本地生成提示词。自行将提示词及经授权的候选拼图交给模型，再导入返回的剪辑单。</p>
 <label>剪辑要求<textarea id="request" placeholder="保留出发和山路骑行，最后以日落收尾"></textarea></label>
 <label>自定义模板（可选）<input id="template" placeholder="默认使用俱乐部模板"></label><button data-file="template">选择 JSON 模板</button>
@@ -46,7 +53,11 @@
 <button class="lime full" id="render">开始导出</button></dialog>
 <dialog id="gallery"><h2>候选拼图</h2><div id="images"></div></dialog>
 <dialog id="draftBox"><h2>草稿审片</h2><p id="draftInfo">尚未生成草稿，请先点击「一键生成粗剪」。</p>
-<div class="bar"><button id="draftUndo">↶ 撤销</button><button id="draftRedo">↷ 重做</button><button id="original" class="add">看原片</button><button id="draftFind">补找镜头</button><button id="draftSave">保存草稿</button><button class="lime" id="draftExport">导出成片 ↗</button></div>
+<div class="bar reviewActions">
+<button id="original" class="add">看原片</button><button id="adjustHere">调整这里</button>
+<button id="playDraft" hidden>返回整片</button>
+<span class="grow"></span><button id="draftUndo">↶ 撤销</button><button id="draftRedo">↷ 重做</button>
+<button class="lime" id="draftExport">导出成片 ↗</button></div>
 <select id="pickOriginal" aria-label="切换原片" hidden></select><small id="draftCaption"></small><video id="draftVideo" controls playsinline hidden></video>
 <div id="originalPane" hidden>
 <div class="bar"><strong>原片</strong><small id="originalInfo" class="grow"></small><button id="backDraft">返回粗剪</button></div>
@@ -54,12 +65,12 @@
 <input type="range" id="scrub" aria-label="快速浏览原片" min="0" value="0">
 <div class="bar"><small class="grow" id="originalHint">点击画面试看，粗剪保持不变</small><button id="addOriginal">接在后面</button><button id="useOriginal" class="lime">换成这段</button></div>
 </div>
-<div id="draftTrack"></div><div id="draftEditor" hidden><small id="draftClipInfo"></small>
+<section id="adjustPanel" hidden><div class="bar"><strong>调整镜头</strong><button id="draftFind">补找镜头</button></div><div id="draftTrack"></div><div id="draftEditor" hidden><small id="draftClipInfo"></small>
 <div class="bar"><label>镜头内入点（秒）<input id="dIn" type="number" min="0" step="0.01"></label><label>出点（秒）<input id="dOut" type="number" min="0" step="0.01"></label><button class="lime" id="dTrim">应用并预览</button></div>
 <div class="bar"><button id="dLeft">← 前移</button><button id="dRight">后移 →</button><button id="dLock">锁定 / 解锁</button><button id="dRemove">移除</button></div></div>
-<div id="findList" hidden></div><label>成片输出路径（留空则弹窗选择）<input id="draftOutput" placeholder="选择或填写尚不存在的 .mp4 路径"></label><button data-out="draftOutput">另存为…</button>
-<div class="bar"><label>成片画幅<select id="draftSize"><option>1920×1080</option><option>1080×1920</option><option>1280×720</option><option>720×1280</option></select></label><label>成片帧率<select id="draftFps"><option value="60">60 FPS</option><option value="30">30 FPS</option></select></label></div>
-<div class="bar"><label>声音<select id="draftAudio"><option value="keep">保留原声</option><option value="mute">静音</option></select></label><label>编码<select id="draftCodec"><option value="libx264">CPU · H.264</option><option value="h264_nvenc">NVIDIA · 失败回退 CPU</option></select></label></div>
+<div id="findList" hidden></div></section><details id="exportSettings"><summary>导出设置</summary><label>成片输出路径（留空则弹窗选择）<input id="draftOutput" placeholder="选择或填写尚不存在的 .mp4 路径"></label><button data-out="draftOutput">另存为…</button>
+<div class="bar"><label>成片画幅<select id="draftSize"><option>1920×1080</option><option>1080×1920</option><option>1280×720</option><option>720×1280</option></select></label><label>成片帧率<select id="draftFps"><option value="60" selected>60 FPS</option><option value="30">30 FPS</option></select></label></div>
+<div class="bar"><label>声音<select id="draftAudio"><option value="keep">保留原声</option><option value="mute">静音</option></select></label><label>编码<select id="draftCodec"><option value="libx264">CPU · H.264</option><option value="h264_nvenc">NVIDIA · 失败回退 CPU</option></select></label></div></details>
 </dialog>
 <dialog id="envBox"><h2>运行环境自检</h2>
 <p><small>若未自动找到 FFmpeg，可直接在下方选择可执行文件，保存后立即生效，无需改系统环境变量。</small></p>

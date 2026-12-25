@@ -116,3 +116,9 @@
 - 仅监听 `127.0.0.1`，随机 24 字节 URL 前缀；POST 校验 `Host`、`Origin` 与 `X-Studio: 1`；响应带 CSP、`X-Frame-Options: DENY`；仅通过 `expose()` 白名单映射提供视频流（支持 Range），前端不直接加载 `file://` 本地路径。
 - 后端串行锁执行命令，长任务期间前端显示真实处理阶段与耗时弹窗；原片永远只读，禁止修改或删除。
 - 业务规范文档：`docs/FrameFlow-phase-1.md`。
+
+## 工作台审片接口
+
+- `new_work` 接收可选的 `source`，创建独立的本地工作目录并返回 `work`。目录登记刷新完整目录，单视频登记只更新选中的文件。
+- `rough` 和 `preview_draft` 均返回 `preview`、`revision`、`fps_num`、`fps_den` 和 `segments`。后者要求 `work` 与整数 `revision`，在生成预览前后核对版本，不重做编排，不改历史。未变化片段复用 `cache/preview-parts`。
+- 审片按实际输出帧区间 `[first_frame,end_frame)` 匹配镜头，以 `src_in_us` 换算原片位置。仅用户主动打开时请求原片邻域。原片试看、候选稿试看和已保存草稿分别处理，候选稿预览期间禁用原稿写入和导出。

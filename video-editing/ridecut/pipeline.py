@@ -1,7 +1,11 @@
 """业务编排：调度环境检查、索引、分析、推荐、编排与渲染；算法与调度分离。"""
 from __future__ import annotations
 
+import hashlib
+import json
 import logging
+import shutil
+import tempfile
 import time
 from contextlib import closing
 from pathlib import Path
@@ -46,6 +50,84 @@ def run_selects(work: Path, config_path: Path | None = None,
     return result
 
 
+def _matches_segments(segments, shots):
+    # 片段顺序、入点及帧边界共同决定“看原片”定位，不能只比较数量。
+    if not isinstance(segments, list) or len(segments) != len(shots):
+        return False
+    cursor = 0
+    for segment, shot in zip(segments, shots):
+        if (not isinstance(segment, dict) or segment.get('clip_id') != shot.clip_id
+                or segment.get('src_in_us') != shot.in_us
+                or segment.get('first_frame') != cursor
+                or type(segment.get('end_frame')) is not int or segment['end_frame'] <= cursor):
+            return False
+        cursor = segment['end_frame']
+    return True
+
+
+def _render_preview(work: Path, draft: dict, assets: dict, roots_map: dict, config: dict):
+    """首稿和后续修订共用预览缓存，单独生成每份时间映射。"""
+    shots = clips_to_shots(draft, assets, roots_map)
+    preview_prof = {'size': [1280, 720], 'fps_num': 30, 'fps_den': 1}
+    sources = {s.source for s in shots}
+    sig = hashlib.sha256(json.dumps({
+        'shots': shots, 'prof': preview_prof, 'schema': 2,
+        'sources': {str(src): catalog.file_fingerprint(src) for src in sources},
+        'project_id': draft['project_id'], 'revision': draft['revision'],
+        'vcodec': config['render'].get('vcodec', 'auto'),
+    }, ensure_ascii=False, sort_keys=True, default=str).encode('utf-8')).hexdigest()[:12]
+    out = Path(work) / 'previews' / f'rough-{sig}.mp4'
+    map_file = out.with_name(out.stem + '_map.json')
+    reused = False
+    if out.is_file() and map_file.is_file():
+        try:
+            preview_map = json.loads(map_file.read_text(encoding='utf-8-sig'))
+            reused = (isinstance(preview_map, dict) and preview_map.get('signature') == sig
+                      and preview_map.get('video_stamp') == catalog.file_fingerprint(out)
+                      and preview_map.get('project_id') == draft['project_id']
+                      and preview_map.get('revision') == draft['revision']
+                      and all(preview_map.get(k) == v for k, v in preview_prof.items())
+                      and _matches_segments(preview_map.get('segments'), shots))
+        except (OSError, ValueError, TypeError):
+            reused = False
+    if reused:
+        LOG.info('复用粗剪预览缓存：%s', out.name)
+    else:
+        # 在同一卷的独立目录生成，损坏的缓存只在新预览可用后替换。
+        out.parent.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=out.parent) as tmp:
+            staged = Path(tmp) / out.name
+            preview_map = render_timeline(
+                shots, preview_prof, staged, revision=draft['revision'],
+                project_id=draft['project_id'],
+                vcodec=config['render'].get('vcodec', 'auto'),
+                cache_dir=work / 'cache' / 'preview-parts',
+                gpu_fallback=config['render'].get('gpu_fallback', True))
+            preview_map.update(signature=sig, output=str(out),
+                               video_stamp=catalog.file_fingerprint(staged))
+            staged.replace(out)
+            write_json_atomic(map_file, preview_map)
+    return out, preview_map
+
+
+def preview_draft(work: Path, revision: int):
+    """只预览指定修订，不生成候选稿，不改动首稿和撤销历史。"""
+    draft = draft_store.load_draft(work)
+    if draft is None:
+        raise InvalidInputError('没有可预览的草稿，请先生成粗剪')
+    check_revision(draft, revision)
+    with closing(catalog.open_catalog(work)) as db:
+        assets = {m['asset_id']: m for m in catalog.get_media(db)}
+        roots = catalog.get_roots_map(db)
+    result = _render_preview(work, draft, assets, roots, load_config(work))
+    # 渲染期间 CLI 可能修改草稿。不要把旧画面和新草稿的操作绑定。
+    current = draft_store.load_draft(work)
+    if current is None:
+        raise InvalidInputError('草稿已被移除，请重新打开项目')
+    check_revision(current, revision)
+    return result
+
+
 def run_rough(work: Path, config_path: Path | None = None,
               target_seconds: float | None = None,
               template_path: Path | None = None,
@@ -83,67 +165,25 @@ def run_rough(work: Path, config_path: Path | None = None,
     else:
         # 不覆盖用户已有草稿，保存为独立候选稿
         candidate = Path(work) / 'drafts' / f'candidate-{int(time.time() * 1000)}.json'
-        from .contracts import write_json_atomic
         write_json_atomic(candidate, draft)
         saved_as, candidate_path = 'candidate', str(candidate)
         LOG.info('已有草稿，自动编排结果另存为 %s', candidate.name)
     preview_map = None
     preview_path = None
     if preview:
-        import hashlib
-        import json
-        import shutil
-        from .contracts import write_json_atomic
-        shots = clips_to_shots(draft, assets, roots_map)
-        preview_prof = {'size': [1280, 720], 'fps_num': 30, 'fps_den': 1}
-        import tempfile
-        sources = {s.source for s in shots}
-        sig = hashlib.sha256(json.dumps({
-            'shots': shots, 'prof': preview_prof, 'schema': 2,
-            'sources': {str(src): catalog.file_fingerprint(src) for src in sources},
-            'project_id': draft['project_id'], 'revision': draft['revision'],
-            'vcodec': config['render'].get('vcodec', 'auto'),
-        }, ensure_ascii=False, sort_keys=True, default=str).encode('utf-8')).hexdigest()[:12]
-        out = Path(work) / 'previews' / f'rough-{sig}.mp4'
-        map_file = out.with_name(out.stem + '_map.json')
-        reused = False
-        if out.is_file() and map_file.is_file():
-            try:
-                preview_map = json.loads(map_file.read_text(encoding='utf-8-sig'))
-                reused = (isinstance(preview_map, dict) and preview_map.get('signature') == sig
-                          and preview_map.get('video_stamp') == catalog.file_fingerprint(out)
-                          and len(preview_map.get('segments') or []) == len(shots))
-            except (OSError, ValueError, TypeError):
-                reused = False
-        if reused:
-            LOG.info('复用粗剪预览缓存：%s', out.name)
-        else:
-            # 在同一卷的独立目录生成，损坏的缓存只在新预览可用后替换。
-            out.parent.mkdir(parents=True, exist_ok=True)
-            with tempfile.TemporaryDirectory(dir=out.parent) as tmp:
-                staged = Path(tmp) / out.name
-                preview_map = render_timeline(
-                    shots, preview_prof, staged, revision=draft['revision'],
-                    project_id=draft['project_id'],
-                    vcodec=config['render'].get('vcodec', 'auto'),
-                    gpu_fallback=config['render'].get('gpu_fallback', True))
-                preview_map.update(signature=sig, output=str(out),
-                                   video_stamp=catalog.file_fingerprint(staged))
-                staged.replace(out)
-                write_json_atomic(map_file, preview_map)
-        preview_path = out
+        preview_path, preview_map = _render_preview(work, draft, assets, roots_map, config)
         # 同步规范命名 previews/rough.mp4 与 rough_map.json；浏览器播放占用时跳过覆盖
         canonical = Path(work) / 'previews' / 'rough.mp4'
         try:
             if existing is not None:
                 LOG.info('保留原稿预览，候选稿单独播放')
             else:
-                with tempfile.TemporaryDirectory(dir=out.parent) as tmp:
+                with tempfile.TemporaryDirectory(dir=preview_path.parent) as tmp:
                     staged = Path(tmp) / canonical.name
-                    shutil.copy2(out, staged)
+                    shutil.copy2(preview_path, staged)
                     staged.replace(canonical)
                 write_json_atomic(Path(work) / 'previews' / 'rough_map.json',
-                              {**preview_map, 'output': str(canonical), 'signature': sig})
+                                  {**preview_map, 'output': str(canonical)})
         except PermissionError:
             LOG.info('previews/rough.mp4 正被播放器占用，保留现有文件')
     elapsed = round(time.perf_counter() - started, 2)
@@ -159,7 +199,6 @@ def run_rough(work: Path, config_path: Path | None = None,
         'saved_as': saved_as,
         'candidate_path': candidate_path,
     }
-    from .contracts import write_json_atomic
     write_json_atomic(Path(work) / 'rough_report.json', report)
     LOG.info('粗剪完成：%d 段 / %.2fs，耗时 %.2fs',
              report['clips'], report['duration_s'], elapsed)
@@ -237,7 +276,6 @@ def run_all(source: Path, work: Path, config_path: Path | None = None,
                       target_seconds=target_seconds, verbose=verbose)
     result = {'env': env, 'ingest': counts, 'selects': selects, 'rough': rough}
     result['total_elapsed_s'] = round(time.perf_counter() - started, 2)
-    from .contracts import write_json_atomic
     write_json_atomic(Path(work) / 'run_report.json', {
         'schema': 1,
         'ffmpeg_version': env.get('ffmpeg_version'),

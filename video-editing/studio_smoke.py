@@ -3,6 +3,7 @@ import os
 import shutil
 import subprocess
 import threading
+from unittest.mock import patch
 import tempfile
 from pathlib import Path
 
@@ -34,7 +35,7 @@ def main():
 
 
 def run_smoke(p, http, base):
-    p.set_default_timeout(60000)
+    p.set_default_timeout(20000)
     js_errors = []
 
     def poll(expression):
@@ -51,6 +52,7 @@ def run_smoke(p, http, base):
     p.on('pageerror', lambda e: js_errors.append(str(e)))
     p.on('console', on_console)
     p.goto('http://' + http.host + http.prefix)
+    p.wait_for_selector('#busy', state='hidden')
     if os.getenv('SCREENSHOT'):
         p.screenshot(path=os.environ['SCREENSHOT'])
 
@@ -71,9 +73,35 @@ def run_smoke(p, http, base):
         p.wait_for_timeout(120)
         print(p.locator('#status').inner_text(), flush=True)
 
+    # 新建单片项目不要求配置或逐片确认。仅替代系统文件选择框，走真实导出。
+    direct = base / '一键成片.mp4'
+    with patch('ridecut.studio.WORK_ROOT', base / '新建项目'), patch(
+            'ridecut.studio.choose', return_value=str(direct)):
+        p.click('#empty button')
+        fill('source', src)
+        assert p.input_value('#work') == ''
+        assert not p.locator('#step').is_visible()
+        click('oneClickModal')
+        p.wait_for_selector('#draftVideo', timeout=120000)
+        poll("document.querySelector('#draftVideo').readyState>=2")
+        assert not p.locator('#adjustPanel').is_visible()
+        assert not p.locator('#exportSettings').evaluate('el=>el.open')
+        assert p.input_value('#draftFps') == '60'
+        click('draftExport')
+        done()
+        assert direct.stat().st_size > 0
+        p.keyboard.press('Escape')
+        click('resumeDraft')
+        p.wait_for_selector('#draftVideo')
+        p.keyboard.press('Escape')
+        p.evaluate('localStorage.clear()')
+        p.reload()
+        p.wait_for_selector('#busy', state='hidden')
     p.click('#empty button')
     fill('source', src)
     fill('work', root.parent / 'work')
+    assert not p.locator('#step').is_visible()
+    p.click('#advancedImport summary')
     fill('step', 1)
     click('peek')
     poll("document.querySelector('#originalTrack img')?.naturalWidth>0")
@@ -130,7 +158,8 @@ def run_smoke(p, http, base):
     done()
     assert p.locator('.plus').count() == 0
     p.reload()
-    p.click('.add')
+    p.click('#empty button')
+    p.click('#advancedImport summary')
     click('open')
     done()
     assert p.locator('#track button').count() == 3
@@ -165,8 +194,17 @@ def run_smoke(p, http, base):
     fill('work', root.parent / 'smoke-work')
     fill('targetSeconds', 12)
     click('oneClickModal')
-    p.wait_for_selector('#draftTrack button', timeout=120000)
+    p.wait_for_selector('#draftVideo', timeout=120000)
     done()
+    poll("document.querySelector('#draftVideo').readyState>=2")
+    assert not p.locator('#draftTrack').is_visible()
+    assert not p.locator('#draftCodec').is_visible()
+    p.locator('#draftVideo').evaluate('v=>{v.pause();v.currentTime=0.4}')
+    click('original')
+    p.wait_for_selector('#originalTrack button')
+    click('backDraft')
+    poll("Math.abs(document.querySelector('#draftVideo').currentTime-0.4)<0.08")
+    click('adjustHere')
     assert '草稿修订' in p.inner_text('#draftInfo')
     p.locator('#draftTrack button').first.click()
     poll("document.querySelector('#draftTrack img')?.naturalWidth>0")
@@ -183,6 +221,7 @@ def run_smoke(p, http, base):
     assert p.inner_text('#draftInfo') != rev
     click('draftUndo')
     done()
+    click('adjustHere')
     p.locator('#draftTrack button').first.click()
     click('dLock')
     done()
@@ -190,6 +229,7 @@ def run_smoke(p, http, base):
     done()
     click('draftRedo')
     done()
+    click('adjustHere')
     p.locator('#draftTrack button').first.click()
     click('original')
     p.locator('#originalTrack button').first.click()
@@ -199,6 +239,8 @@ def run_smoke(p, http, base):
     p.keyboard.press('Escape')
     assert p.locator('#cards .card').count() > 0
     p.click('#openDraft')
+    p.wait_for_selector('#draftVideo')
+    click('adjustHere')
     p.locator('#draftTrack button').first.click()
     click('draftFind')
     done()
@@ -227,15 +269,20 @@ def run_smoke(p, http, base):
     assert 'smoke-work' in p.inner_text('#recentWorks')
     p.keyboard.press('Escape')
     p.click('#openDraft')
-    poll('document.querySelectorAll("#draftTrack button").length >= 1')
+    p.wait_for_selector('#draftVideo')
 
     info_before = p.inner_text('#draftInfo')
     p.reload()
     p.click('#openDraft')
     poll('document.querySelector("#draftInfo").textContent.includes("草稿修订")')
     assert p.inner_text('#draftInfo') == info_before
+    p.wait_for_selector('#draftVideo')
+    poll("document.querySelector('#draftVideo').readyState>=2")
     if os.getenv('SCREENSHOT_DRAFT'):
         p.screenshot(path=os.environ['SCREENSHOT_DRAFT'])
+    p.wait_for_selector('#draftVideo')
+    poll("document.querySelector('#draftVideo').readyState>=2")
+    p.click('#exportSettings summary')
     p.select_option('#draftSize', '1920×1080')
     p.select_option('#draftFps', '60')
     fill('draftOutput', root / '草稿成片60.mp4')

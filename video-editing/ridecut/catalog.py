@@ -332,19 +332,27 @@ def relocate_root(db, root_id: str, new_path: Path) -> dict:
 
 
 def ingest(source: Path | list[Path], work: Path, resume=False) -> dict:
-    """索引一个或多个素材根目录；每个根目录独立登记，支持多设备同名文件。"""
+    """目录完整刷新，单个视频只登记自身并沿用所属目录的素材身份。"""
     sources = [source] if isinstance(source, (str, Path)) else list(source)
     if not sources:
         raise ValueError('请至少指定一个素材根目录')
     work = Path(work).resolve()
+    inputs = []
+    for source_path in sources:
+        selected = Path(source_path).resolve()
+        single = selected.is_file()
+        if single and (selected.suffix.lower() not in VIDEO or selected.name.startswith('._')):
+            raise ValueError('请选择支持的视频文件')
+        root = selected.parent if single else selected
+        if not root.is_dir() or work.is_relative_to(root) or (work.exists() and not work.is_dir()):
+            raise ValueError('请选择有效的视频或素材文件夹，并将工作区放在素材目录外')
+        inputs.append((root, selected if single else None))
     work.mkdir(parents=True, exist_ok=True)
     stats = dict(indexed=0, reused=0, failed=0)
     with closing(open_catalog(work)) as db:
-        for src in sources:
-            src = Path(src).resolve()
-            if not src.is_dir() or work.is_relative_to(src):
-                raise ValueError('请选择有效素材目录，并将工作区放在素材目录外')
-            paths = sorted(p for p in src.rglob('*') if p.suffix.lower() in VIDEO and p.is_file())
+        for src, single_file in inputs:
+            paths = [single_file] if single_file else sorted(
+                p for p in src.rglob('*') if p.suffix.lower() in VIDEO and p.is_file())
             if not paths:
                 raise ValueError('未找到支持的视频，原索引保持不变')
             with db:
@@ -354,10 +362,11 @@ def ingest(source: Path | list[Path], work: Path, resume=False) -> dict:
                     db.execute('INSERT INTO roots(root_id,path,label,added_at) VALUES(?,?,?,?)',
                                (rid, str(src), None, _now()))
                 db.execute("INSERT OR REPLACE INTO meta(key,value) VALUES('primary_root_id',?)", (rid,))
-                db.execute('UPDATE assets SET present=0 WHERE root_id=?', (rid,))
-                # 中断探测时，不能把尚未走到的已有素材误报为离线。
-                db.executemany('UPDATE assets SET present=1 WHERE root_id=? AND relpath=?',
-                               ((rid, p.relative_to(src).as_posix()) for p in paths))
+                if single_file is None:
+                    db.execute('UPDATE assets SET present=0 WHERE root_id=?', (rid,))
+                    # 中断探测时，不能把尚未走到的已有素材误报为离线。
+                    db.executemany('UPDATE assets SET present=1 WHERE root_id=? AND relpath=?',
+                                   ((rid, p.relative_to(src).as_posix()) for p in paths))
             for path in paths:
                 relpath = path.relative_to(src).as_posix()
                 aid = asset_id(rid, relpath)
