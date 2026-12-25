@@ -15,7 +15,8 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 
-from .catalog import ingest
+from .catalog import ingest, file_fingerprint
+from .filmstrip import Original
 from .legacy import scan
 from .plan import resolve_plan
 from .render import render_timeline
@@ -50,6 +51,8 @@ def path(value):
 class Project:
     def __init__(self):
         self.files = {}
+        self.originals = {}
+        self.browse_files = {}
         self.thumbs = {}
         self.thumb_lock = threading.Semaphore(2)
         self.lock = threading.Lock()
@@ -101,21 +104,72 @@ class Project:
         return dict(self.open(folder, False), report=result['report'],
                     reel=self.expose(review / 'selects.mp4'), review=str(review))
 
+    def register_thumb(self, folder, file, start, end, fingerprint):
+        digest = hashlib.sha256(repr((file, fingerprint, start, end)).encode()).hexdigest()
+        self.thumbs[digest] = (folder, str(file), (start + end)/2e6, start/1e6)
+        return 'thumbnail/' + digest
+
     def thumbnail(self, key):
-        folder, file, at = self.thumbs[key]
-        cache = folder / 'thumbs'
-        target = cache / (key + '.jpg')
+        folder, file, at, start = self.thumbs[key]
+        target = folder / 'thumbs' / (key + '.jpg')
         with self.thumb_lock:
-            if not target.exists():
-                cache.mkdir(exist_ok=True)
-                frame = subprocess.run(['ffmpeg','-nostdin','-v','error','-ss',str(at),
+            if target.exists():
+                return target.read_bytes()
+            for point in (at, start):
+                frame = subprocess.run(['ffmpeg','-nostdin','-v','error','-ss',str(point),
                                         '-i',file,'-frames:v','1','-vf','scale=320:-2',
                                         '-f','image2pipe','-c:v','mjpeg','-threads','1','-'],
                                        capture_output=True)
-                if not frame.stdout:
-                    raise ValueError('缩略图生成失败')
-                target.write_bytes(frame.stdout)
-            return target.read_bytes()
+                if frame.returncode == 0 and frame.stdout:
+                    target.parent.mkdir(exist_ok=True)
+                    tmp = target.with_suffix('.' + secrets.token_hex(6) + '.tmp')
+                    tmp.write_bytes(frame.stdout)
+                    tmp.replace(target)
+                    return frame.stdout
+            raise ValueError('缩略图生成失败')
+
+    def browse(self, data):
+        from .catalog import VIDEO
+        src, work = path(data['source']), path(data['work'])
+        if work.is_relative_to(src) or (work.exists() and not work.is_dir()):
+            raise ValueError('请选择素材以外的工作目录')
+        files = [src] if src.is_file() else sorted(src.rglob('*'))
+        self.browse_files = {}
+        for file in files:
+            if file.suffix.lower() in VIDEO and file.is_file() and not file.name.startswith('._'):
+                key = secrets.token_hex(12)
+                self.browse_files[key] = (work, file)
+        if not self.browse_files:
+            raise ValueError('未找到可预览的视频')
+        work.mkdir(parents=True, exist_ok=True)
+        return dict(files=[dict(id=k, name=f.name if src.is_file() else str(f.relative_to(src)))
+                           for k, (_, f) in self.browse_files.items()])
+
+    def browse_file(self, key):
+        from .catalog import probe
+        if key not in self.browse_files:
+            raise ValueError('请选择原片')
+        work, file = self.browse_files[key]
+        duration, _, _ = probe(file)
+        url = self.expose(file)
+        self.originals[url] = Original(file, work, key, duration, file_fingerprint(file))
+        return dict(url=url)
+
+    def original_windows(self, cmd, data):
+        original = self.originals.get(data.get('url'))
+        if original is None:
+            raise ValueError('原片会话已失效，请重新打开草稿')
+        original.verify()
+        fp = original.fingerprint or file_fingerprint(original.file)
+        if cmd == 'original_proxy':
+            index = data['index']
+            key = hashlib.sha256(repr((fp,original.asset_id,index)).encode()).hexdigest()
+            return dict(url=self.expose(original.proxy(index, key)))
+        result = original.nearby(data['at_us'])
+        for item in result['items']:
+            item['thumb'] = self.register_thumb(original.work, original.file,
+                                                 item['start_us'], item['end_us'], fp)
+        return result
 
     def open(self, folder, ref):
         index = json.loads((folder / 'index.json').read_text(encoding='utf-8-sig'))
@@ -135,7 +189,7 @@ class Project:
                              ('status','reason','relpath','score','asset_id','start_us','end_us')
                              if key in meta[k]})
                 digest = hashlib.sha256(str((folder,k,source,start,length)).encode()).hexdigest()
-                self.thumbs[digest] = (folder, source, start + length/2)
+                self.thumbs[digest] = (folder, source, start + length/2, start)
                 item['thumb'] = 'thumbnail/' + digest
         if ref:
             self.ref_index, self.ref_folder = index, folder
@@ -150,7 +204,13 @@ class Project:
             return environment_report()
         if cmd == 'set_tools':
             return save_tools(data.get('ffmpeg'), data.get('ffprobe'))
+        if cmd in ('original_windows', 'original_proxy'):
+            return self.original_windows(cmd, data)
         apply_env()
+        if cmd == 'browse':
+            return self.browse(data)
+        if cmd == 'browse_file':
+            return self.browse_file(data['id'])
         if cmd == 'roots':
             from .catalog import list_roots, open_catalog
             with closing(open_catalog(path(data['work']))) as db:
@@ -183,15 +243,22 @@ class Project:
             with closing(open_catalog(work)) as db:
                 assets = {m['asset_id']: m for m in get_media(db)}
                 roots = get_roots_map(db)
-            items = []
+            items, urls = [], {}
             for c in draft['clips']:
                 a = assets.get(c['asset_id'], {})
                 base = roots.get(a.get('root_id'))
                 src_file = (base / a['relpath']) if base and a.get('relpath') else None
-                items.append(dict(clip_id=c['clip_id'], asset_id=c['asset_id'],
+                aid = c['asset_id']
+                if aid not in urls and src_file and src_file.is_file():
+                    url = self.expose(src_file)
+                    urls[aid] = url
+                    self.originals[url] = Original(src_file, work, aid, a['duration_us'], a['fingerprint'])
+                thumb = self.register_thumb(work, src_file, c['in_us'], c['out_us'],
+                                            a.get('fingerprint')) if aid in urls else ''
+                items.append(dict(thumb=thumb, clip_id=c['clip_id'], asset_id=c['asset_id'],
                                   relpath=a.get('relpath', ''),
                                   source=str(src_file) if src_file else '',
-                                  url=self.expose(src_file) if src_file and src_file.is_file() else '',
+                                  url=urls.get(aid, ''),
                                   in_us=c['in_us'], out_us=c['out_us'],
                                   locked=c['locked'], section=c.get('section', ''),
                                   reason=c.get('reason', '')))

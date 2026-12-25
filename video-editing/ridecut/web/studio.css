@@ -49,3 +49,27 @@ header{justify-content:flex-start}header #save{max-width:none}#caption{max-width
 
 #draftBox{width:min(720px,94vw)}
 #draftVideo{position:static;width:100%;height:min(24vh,220px);object-fit:contain;background:#090a0c;margin:6px 0}#draftVideo[hidden]{display:none}
+
+/* The source strip is only present while checking a particular moment. */
+#draftBox{width:min(980px,96vw)}
+#draftBox>.bar,#originalPane>.bar{flex-wrap:wrap}
+#draftBox>h2{margin-bottom:0}
+#draftVideo{height:clamp(172px,32vh,390px);border-radius:8px}
+#draftTrack .thumb{height:92px;flex-basis:152px}
+#draftTrack .thumb small{left:0;right:0;bottom:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;padding:5px}
+#originalPane{background:#101315;padding:12px 14px;border:1px solid #444c40;border-radius:10px}
+#originalPane button{padding:6px 10px}
+#originalInfo{overflow:hidden;white-space:nowrap;text-overflow:ellipsis;min-width:90px}
+#originalTrack{display:flex;gap:4px;overflow-x:auto;flex:1;min-width:0;padding:4px}
+#originalTrack .thumb{padding:0;flex:0 0 calc((100% - 24px)/7);min-width:94px;border-radius:5px}
+#originalTrack .thumb span{font-size:11px;bottom:2px;left:2px}
+#originalTrack .thumb:focus-visible{outline-color:white}
+#originalPane #scrub{margin:1px 0 6px;accent-color:var(--lime);cursor:pointer}
+#originalPane .stripRow{gap:4px;margin-top:6px}
+#earlier,#later{font-size:20px}
+#draftBox:has(#originalPane:not([hidden])) :is(#draftEditor,#draftTrack,#findList){display:none}
+#draftBox:has(#originalPane:not([hidden])) #draftFind{display:none}
+#draftBox.peek>:is(h2,#draftInfo,.bar,label,#draftTrack,#findList,#draftEditor,button:not(.close)),
+#draftBox.peek :is(#useOriginal,#addOriginal){display:none}
+#draftBox.peek{padding-top:55px}
+#draftBox:has(#originalPane:not([hidden]))>:is(.bar,label,button:not(.close)){display:none}
